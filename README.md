@@ -1,7 +1,8 @@
 # 🐳☸️ Docker & Kubernetes Study Notes
 
-<!-- Replace with your Docker & Kubernetes banner image URL after uploading -->
-<img width="2752" height="1536" alt="docker-kubernetes-banner" src="<your-banner-image-url>" />
+
+<img width="2752" height="1536" alt="KUBERNETES-3" src="https://github.com/user-attachments/assets/55b99938-a2ee-4201-b111-403428f86fb4" />
+
 
 My personal **Obsidian Flavored Markdown** notes for **Docker** and **Kubernetes**. The Docker note (English) walks through container basics, Dockerfiles, image layers, networking, volumes, Compose, a hands-on Flask lab, and interview questions. The Kubernetes note (Arabic) combines **CKA (KodeKloud)** theory with practical **minikube** and **Killercoda** labs across 21 sections.
 
