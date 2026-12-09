@@ -1,0 +1,1554 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>مسار Traefik v3 على Kubernetes (Gateway API &amp; cert-manager) — الدروس الخمسة الشاملة</title>
+  <link rel="stylesheet" href="traefik-shared.css">
+</head>
+<body data-track="k8s">
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-badge">KUBERNETES</span>
+      <span>مسار Traefik v3 على Kubernetes (Gateway API)</span>
+    </div>
+    <div class="topbar-actions">
+      <button class="btn-ghost" id="toggleAllBtn" onclick="toggleShowAll()">عرض كل الدروس</button>
+      <button class="btn-ghost" onclick="window.print()">طباعة / PDF</button>
+      <a class="track-link" href="traefik-docker-complete.html">→ العودة لمسار Docker Compose</a>
+    </div>
+  </div>
+  <div class="progress-strip"><div class="progress-fill" id="progressFill"></div></div>
+</header>
+
+<main class="container">
+  <section class="hero">
+    <h1>الدليل التفاعلي الشامل: Traefik v3 على Kubernetes (Gateway API &amp; cert-manager)</h1>
+    <p>5 دروس إنتاجية متكاملة مع <strong>تشريح تفصيلي سطراً بسطر لكل ملف YAML وإعدادات Helm و Gateway API و cert-manager</strong>، لتعرف أين يوضع كل مورد، وما الجزء الثابت، وما الذي تعدّله ليناسب تطبيقاتك الفعلية على k3s أو أي كلاستر إنتاجي.</p>
+    <div class="hero-meta">
+      <span class="pill pill-accent">5 دروس تفاعلية مشروحة بالكامل</span>
+      <span class="pill">تشريح كل YAML و Helm Values</span>
+      <span class="pill">7 محاكيات وغرفة عمليات</span>
+      <span class="pill">k3s (Linux) &amp; PowerShell</span>
+      <span class="pill">ملف CSS مشترك: traefik-shared.css</span>
+    </div>
+  </section>
+
+  <nav class="lesson-nav" aria-label="التنقل بين الدروس">
+    <button class="lesson-tab active" data-lesson="1" onclick="showLesson(1)">
+      <span class="tab-num">الدرس 01</span>
+      <span class="tab-title">معمارية Gateway API</span>
+    </button>
+    <button class="lesson-tab" data-lesson="2" onclick="showLesson(2)">
+      <span class="tab-num">الدرس 02</span>
+      <span class="tab-title">cert-manager و HTTPS</span>
+    </button>
+    <button class="lesson-tab" data-lesson="3" onclick="showLesson(3)">
+      <span class="tab-num">الدرس 03</span>
+      <span class="tab-title">Canary و ReferenceGrant</span>
+    </button>
+    <button class="lesson-tab" data-lesson="4" onclick="showLesson(4)">
+      <span class="tab-num">الدرس 04</span>
+      <span class="tab-title">HA والأمان و Metrics</span>
+    </button>
+    <button class="lesson-tab" data-lesson="5" onclick="showLesson(5)">
+      <span class="tab-num">الدرس 05</span>
+      <span class="tab-title">الأعطال والهجرة والمرجع</span>
+    </button>
+  </nav>
+
+  <!-- ==================== LESSON 1 ==================== -->
+  <article class="lesson-section active" id="lesson-1">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 01 من 05 • معمارية Gateway API</span>
+      <h2>من Ingress القديم إلى Kubernetes Gateway API مع Traefik v3</h2>
+      <p class="subtitle">فصل المسؤوليات بين Infra و Platform و Developers، وأين تضع كل ملف YAML وما الذي تعدّله لتشغيل أي تطبيق يخصّك.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. المعمارية القائمة على الأدوار (Role-Oriented Design)</h3>
+      <div class="grid-3">
+        <div class="mini-card">
+          <strong>1. GatewayClass (البنية التحتية)</strong>
+          يحدد المتحكم الفعلي (Controller) مثل <code>traefik.io/gateway-controller</code>. ينشئه Helm مرة واحدة على مستوى الكلاستر ولا تعدّله مع كل تطبيق.
+        </div>
+        <div class="mini-card">
+          <strong>2. Gateway (فريق المنصة / Ops)</strong>
+          يعادل <code>EntryPoints</code> في Docker Compose: يحدد المنافذ (80/443)، شهادات TLS، وسياسة <code>allowedRoutes</code> (من يُسمح له بالربط من أي Namespace).
+        </div>
+        <div class="mini-card">
+          <strong>3. HTTPRoute (فريق التطبيق / Dev)</strong>
+          يعادل <code>labels:</code> في Docker Compose: يحدد الدومين والمسار (<code>hostnames</code> / <code>PathPrefix</code>) ويربطهما بالـ <code>Gateway</code> وبالـ <code>Service</code> الخاصة بتطبيقك.
+        </div>
+      </div>
+
+      <div class="callout info">
+        <span class="callout-title">القاعدة الذهبية: أين أضع كل ملف YAML في Kubernetes؟</span>
+        <strong>1) ملف <code>traefik-values.yaml</code> (إعداد Helm):</strong> يعادل قسم <code>command:</code> في Docker Compose. يُطبّق مرة واحدة على Namespace اسمه <code>traefik</code> لتشغيل محرك Traefik والـ <code>Gateway</code> المركزي.<br>
+        <strong>2) ملف تطبيقك (<code>Deployment</code> + <code>Service</code> + <code>HTTPRoute</code>):</strong> يعادل حاوية تطبيقك و <code>labels:</code> في Docker Compose. تضعه داخل الـ Namespace الخاص بتطبيقك (مثل <code>default</code> أو <code>apps</code>) وتطبّقه بـ <code>kubectl apply</code> دون لمس Traefik أبداً!
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. قاعدة تشريح أي <code>HTTPRoute</code> (ما الثابت وما الذي تعدّله لتطبيقك؟)</h3>
+      <p>لكي لا تحفظ الـ YAML عن ظهر قلب، قسّم أي <code>HTTPRoute</code> في ذهنك إلى <strong>3 مناطق فقط</strong>:</p>
+      <div class="flow-strip">
+        <span class="flow-node">apiVersion &amp; kind: HTTPRoute</span>
+        <span class="flow-arrow">+</span>
+        <span class="flow-node warn">parentRefs (اسم البوابة)</span>
+        <span class="flow-arrow">+</span>
+        <span class="flow-node ok">hostnames &amp; backendRefs (تطبيقك)</span>
+      </div>
+      <div class="grid-3">
+        <div class="mini-card">
+          <strong>الثابت (لا تغيّره)</strong>
+          <code>apiVersion: gateway.networking.k8s.io/v1</code> و <code>kind: HTTPRoute</code> وبنية <code>spec.rules</code>.
+        </div>
+        <div class="mini-card">
+          <strong>ربط البوابة (ثابت على مستوى الكلاستر)</strong>
+          <code>parentRefs</code> تشير دائماً إلى اسم الـ <code>Gateway</code> والـ Namespace الخاص بها (مثل <code>traefik-gateway</code> في <code>traefik</code>).
+        </div>
+        <div class="mini-card">
+          <strong>ما تعدّله لكل تطبيق جديد</strong>
+          <code>metadata.name/namespace</code> + <code>hostnames</code> (دومين تطبيقك) + <code>backendRefs</code> (اسم الـ Service ومنفذها).
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. اللاب العملي الأول + تشريح كامل لكل سطر</h3>
+      <div class="code-block">
+        <div class="code-head"><span>traefik-values.yaml (إعدادات تثبيت Traefik بـ Helm)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>providers:
+  kubernetesGateway:
+    enabled: true
+  kubernetesIngress:
+    enabled: false
+
+gateway:
+  enabled: true
+  listeners:
+    web:
+      port: 8000
+      protocol: HTTP
+      namespacePolicy:
+        from: All</code></pre>
+      </div>
+
+      <h4>أولاً: تشريح <code>traefik-values.yaml</code> (يُطبَّق بـ Helm في Namespace <code>traefik</code>)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر / البلوك</th>
+              <th>ماذا يفعل بالضبط؟</th>
+              <th>هل أعدّله لبيئتي؟ ومتى؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>providers.kubernetesGateway.enabled: true</code></td>
+              <td>يفعّل قراءة موارد <strong>Gateway API</strong> (<code>Gateway</code>، <code>HTTPRoute</code>، <code>ReferenceGrant</code>) داخل Traefik v3.</td>
+              <td><strong>ثابت دائماً</strong> في هذا المسار (هو الذي يحل محل <code>--providers.docker=true</code>).</td>
+            </tr>
+            <tr>
+              <td><code>providers.kubernetesIngress.enabled: false</code></td>
+              <td>يعطّل مراقبة موارد <code>Ingress</code> القديمة لتقليل استهلاك الذاكرة ومنع تعارض القواعد.</td>
+              <td>اجعله <code>false</code> في الكلاسترات الجديدة، واتركه <code>true</code> مؤقتاً فقط أثناء الهجرة من Ingress قديم (الدرس 5).</td>
+            </tr>
+            <tr>
+              <td><code>gateway.enabled: true</code></td>
+              <td>يجعل Helm Chart يُنشئ لك تلقائياً مورد <code>Gateway</code> جاهز اسمه <code>traefik-gateway</code> داخل Namespace <code>traefik</code>.</td>
+              <td>ثابت للبداية؛ وفي الإنتاج الكبير يمكنك تعطيله وإدارة ملف <code>Gateway.yaml</code> يدوياً في GitOps.</td>
+            </tr>
+            <tr>
+              <td><code>listeners.web.port: 8000</code></td>
+              <td>المنفذ الداخلي داخل Pod الخاص بـ Traefik (وليس المنفذ الخارجي!). لأن Traefik يعمل كمستخدم Non-Root داخل K8s فيستمع داخلياً على <code>8000</code> (للـ HTTP) و <code>8443</code> (للـ HTTPS)، بينما الـ Kubernetes Service تستقبل من الخارج على <code>80</code> و <code>443</code> وتُمرّر له.</td>
+              <td><strong>اتركه 8000 كما هو!</strong> (العميل الخارجي سيظل يتصل على المنفذ <code>80</code> الطبيعي).</td>
+            </tr>
+            <tr>
+              <td><code>namespacePolicy.from: All</code></td>
+              <td>يسمح لأي <code>HTTPRoute</code> في <strong>أي Namespace</strong> داخل الكلاستر بالارتباط بهذه البوابة. افتراضياً يكون <code>Same</code> (يرفض أي تطبيق خارج Namespace <code>traefik</code>!).</td>
+              <td>في الإنتاج متعدد الفرق يمكنك تقييده بـ <code>Selector</code> (لـ Namespaces تحمل Label محدد مثل <code>gateway-access: "true"</code>).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span>whoami-app.yaml (Deployment + Service + HTTPRoute)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: whoami
+  namespace: default
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: whoami }
+  template:
+    metadata:
+      labels: { app: whoami }
+    spec:
+      containers:
+        - name: whoami
+          image: traefik/whoami:v1.10
+          ports: [{ containerPort: 80 }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: whoami
+  namespace: default
+spec:
+  selector: { app: whoami }
+  ports: [{ port: 80, targetPort: 80 }]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: whoami-route
+  namespace: default
+spec:
+  parentRefs:
+    - name: traefik-gateway
+      namespace: traefik
+  hostnames: ["whoami.local"]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - name: whoami
+          port: 80</code></pre>
+      </div>
+
+      <h4>ثانياً: تشريح <code>whoami-app.yaml</code> (ما الذي تعدّله لتشغيل تطبيقك الخاص؟)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر / الحقل</th>
+              <th>وظيفته بالضبط</th>
+              <th>ماذا تعدّل فيه ليناسب تطبيقك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>Deployment → containerPort: 80</code></td>
+              <td>المنفذ الفعلي الذي يستمع عليه كود تطبيقك داخل الـ Container.</td>
+              <td><strong>غيّره لمنفذ تطبيقك الحقيقي</strong> (مثلاً <code>5678</code> لـ n8n، أو <code>8000</code> لـ FastAPI، أو <code>3000</code> لـ Node).</td>
+            </tr>
+            <tr>
+              <td><code>Service → selector: { app: whoami }</code></td>
+              <td>الرابط الذي يجمع الـ Service مع الـ Pods. لو اختلف حرف واحد عن <code>template.metadata.labels</code> ستصبح الـ Endpoints فارغة ويظهر <code>503</code>.</td>
+              <td>طابق الاسم في 3 أماكن: <code>selector.matchLabels</code> و <code>template.metadata.labels</code> و <code>Service.spec.selector</code>.</td>
+            </tr>
+            <tr>
+              <td><code>Service → port: 80, targetPort: 80</code></td>
+              <td><code>port</code> هو المنفذ الذي تنادي به الـ Service داخل الكلاستر، بينما <code>targetPort</code> يجب أن يطابق <code>containerPort</code> في الـ Pod.</td>
+              <td>يمكنك جعل <code>port: 80</code> دائماً (لتوحيد الـ HTTPRoute)، مع ضبط <code>targetPort</code> ليطابق منفذ تطبيقك (مثلاً <code>targetPort: 5678</code>).</td>
+            </tr>
+            <tr>
+              <td><code>HTTPRoute → parentRefs: name/namespace</code></td>
+              <td>يخبر Kubernetes: «علّق هذا المسار على البوابة <code>traefik-gateway</code> الموجودة في Namespace <code>traefik</code>».</td>
+              <td>ثابت طالما البوابة اسمها <code>traefik-gateway</code> في <code>traefik</code> (لا تنسَ حقل <code>namespace: traefik</code> إذا كان التطبيق في Namespace مختلف!).</td>
+            </tr>
+            <tr>
+              <td><code>HTTPRoute → hostnames: ["whoami.local"]</code></td>
+              <td>قائمة الدومينات التي يطابقها هذا المسار (يعادل <code>Host(`...`)</code> في Docker).</td>
+              <td><strong>غيّره لدومين تطبيقك</strong> مثل <code>["n8n.yourdomain.com"]</code> (ويمكن وضع أكثر من دومين في القائمة).</td>
+            </tr>
+            <tr>
+              <td><code>HTTPRoute → path: { type: PathPrefix, value: / }</code></td>
+              <td>يطابق أي رابط يبدأ بالمسار المحدد (<code>/</code> يطابق الموقع كله، و <code>/api</code> يطابق مسارات الـ API فقط).</td>
+              <td>اتركه <code>/</code> لتطبيق مستقل على دومين فرعي، أو اجعله <code>/api</code> عند تقسيم دومين واحد بين عدة خدمات.</td>
+            </tr>
+            <tr>
+              <td><code>HTTPRoute → backendRefs: name &amp; port</code></td>
+              <td>اسم الـ <strong>Kubernetes Service</strong> ومنفذ الـ <code>port</code> الخاص بها (وليس <code>targetPort</code>!).</td>
+              <td><strong>غيّر <code>name</code> و <code>port</code></strong> ليطابقا اسم ومنفذ الـ <code>Service</code> الخاصة بتطبيقك بالضبط.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout tip">
+        <span class="callout-title">مثال واقعي: كيف تعدّل الـ Service و الـ HTTPRoute لتطبيق n8n (يعمل على منفذ 5678)؟</span>
+        لاحظ كيف جعلنا <code>Service.port: 80</code> يترجم داخلياً إلى <code>targetPort: 5678</code>، ثم أشرنا إليه في <code>HTTPRoute</code> باسم الـ Service ومنفذها <code>80</code>:
+        <pre><code>apiVersion: v1
+kind: Service
+metadata:
+  name: n8n-svc
+  namespace: automation
+spec:
+  selector: { app: n8n }
+  ports:
+    - port: 80
+      targetPort: 5678    # المنفذ الفعلي داخل حاوية n8n
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: n8n-route
+  namespace: automation
+spec:
+  parentRefs:
+    - name: traefik-gateway
+      namespace: traefik
+  hostnames: ["n8n.local"]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: / } }]
+      backendRefs:
+        - name: n8n-svc
+          port: 80        # يطابق Service.spec.ports[].port</code></pre>
+      </div>
+
+      <div class="subtabs" data-group="kl1-os">
+        <button class="subtab-btn active" onclick="switchSubtab('kl1-os','linux',this)">Linux VPS (k3s)</button>
+        <button class="subtab-btn" onclick="switchSubtab('kl1-os','ps',this)">Windows PowerShell (kind / minikube)</button>
+      </div>
+      <div class="subtab-panel active" data-group="kl1-os" data-panel="linux">
+        <div class="code-block">
+          <div class="code-head"><span>Bash (k3s)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>helm repo add traefik https://traefik.github.io/charts &amp;&amp; helm repo update
+helm upgrade --install traefik traefik/traefik -n traefik --create-namespace -f traefik-values.yaml
+kubectl apply -f whoami-app.yaml
+kubectl get gateway -n traefik
+kubectl describe httproute whoami-route
+curl -H "Host: whoami.local" http://127.0.0.1</code></pre>
+        </div>
+      </div>
+      <div class="subtab-panel" data-group="kl1-os" data-panel="ps">
+        <div class="code-block">
+          <div class="code-head"><span>PowerShell</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>helm repo add traefik https://traefik.github.io/charts; helm repo update
+helm upgrade --install traefik traefik/traefik -n traefik --create-namespace -f traefik-values.yaml
+kubectl apply -f whoami-app.yaml
+kubectl port-forward -n traefik svc/traefik 8080:80
+# في نافذة PowerShell ثانية:
+curl.exe -H "Host: whoami.local" http://127.0.0.1:8080</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. محاكي Gateway API التفاعلي (5 سيناريوهات حقيقية)</h3>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <button class="sim-btn active" onclick="runK8sL1Sim('ok', this)">1. المسار السليم (200)</button>
+          <button class="sim-btn" onclick="runK8sL1Sim('host', this)">2. خطأ Hostname (404)</button>
+          <button class="sim-btn" onclick="runK8sL1Sim('ns', this)">3. عزل Namespace (NotAllowed)</button>
+          <button class="sim-btn" onclick="runK8sL1Sim('parent', this)">4. خطأ parentRef</button>
+          <button class="sim-btn" onclick="runK8sL1Sim('port', this)">5. منفذ Service خاطئ (502)</button>
+        </div>
+        <div class="flow-strip" id="kl1-flow"></div>
+        <div class="sim-output" id="kl1-out"></div>
+        <div class="sim-verdict" id="kl1-verdict"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>5. اختبار تثبيت الفهم — الدرس الأول</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) أنشأت <code>HTTPRoute</code> في Namespace اسمه <code>apps</code> ليرتبط بـ <code>Gateway</code> في <code>traefik</code> لكنه ظهر بحالة <code>NotAllowedByListeners</code>. أين التعديل المطلوب؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! سياسة allowedRoutes.namespaces في الـ Gateway هي التي تسمح أو تمنع ربط المسارات من Namespaces أخرى.')">في حقل allowedRoutes داخل الـ Gateway بالـ traefik namespace</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: تغيير منفذ الـ Service لا يؤثر على صلاحية الربط بين Namespaces.')">في حقل targetPort داخل الـ Service بالـ apps namespace</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: GatewayClass يحدد المتحكم فقط ولا يتحكم في سياسة Namespaces لكل Listener.')">في حقل controllerName داخل مورد GatewayClass الخاص بالكلاستر</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+      <div class="quiz-card">
+        <p class="quiz-q">2) لديك Service باسم <code>api-svc</code> لها <code>port: 80</code> و <code>targetPort: 8000</code>. أي رقم تكتبه في <code>HTTPRoute.spec.rules[].backendRefs[].port</code>؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! HTTPRoute يخاطب الـ Kubernetes Service عبر port الخاص بها (80)، وهي بدورها توجّه إلى targetPort (8000).')">رقم 80 لأنه يطابق منفذ الـ Service نفسها</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: 8000 هو targetPort الخاص بالـ Pod؛ لو كتبته في backendRefs سيعيد خطأ لأن الـ Service لا تستمع على 8000.')">رقم 8000 لأنه يطابق منفذ التطبيق داخل الحاوية</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: 8000 في listeners.web خاص بـ Traefik Pod نفسه وليس تطبيقك.')">رقم 443 لأن كل الاتصالات الداخلية مشفرة تلقائياً</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="lesson-footer-nav">
+      <span></span>
+      <button class="sim-btn sim-btn-primary" onclick="showLesson(2)">التالي: الدرس 02 (cert-manager و HTTPS) ←</button>
+    </div>
+  </article>
+
+  <!-- ==================== LESSON 2 ==================== -->
+  <article class="lesson-section" id="lesson-2">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 02 من 05 • أتمتة الشهادات عبر cert-manager</span>
+      <h2>إدارة شهادات HTTPS تلقائياً مع Gateway API و cert-manager</h2>
+      <p class="subtitle">لماذا لا يصلح <code>acme.json</code> في Kubernetes HA، وتشريح كل سطر في <code>ClusterIssuer</code> و <code>Gateway</code> و <code>RequestRedirect</code>.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. دورة حياة الشهادة في cert-manager + Gateway API</h3>
+      <p>عند إضافة Annotation مثل <code>cert-manager.io/cluster-issuer: letsencrypt-prod</code> على الـ <code>Gateway</code>، يقوم <code>cert-manager</code> (بشرط تفعيل <code>config.enableGatewayAPI=true</code>) بإنشاء الكائنات التالية بالتتابع وتخزين الشهادة في Kubernetes Secret مشترك بين كل Traefik Pods:</p>
+      <div class="flow-strip">
+        <span class="flow-node ok">Gateway Annotation</span><span class="flow-arrow">→</span>
+        <span class="flow-node ok">Certificate</span><span class="flow-arrow">→</span>
+        <span class="flow-node ok">CertificateRequest</span><span class="flow-arrow">→</span>
+        <span class="flow-node ok">Order &amp; Challenge</span><span class="flow-arrow">→</span>
+        <span class="flow-node ok">TLS Secret</span>
+      </div>
+      <div class="callout warn">
+        <span class="callout-title">الغلطة رقم 1 في الإنتاج</span>
+        تثبيت <code>cert-manager</code> بالإعدادات الافتراضية دون تفعيل <code>--set config.enableGatewayAPI=true</code> يجعل الـ Gateway ينتظر إلى الأبد بدون إنشاء أي <code>Certificate</code> وبدون أي رسالة خطأ واضحة!
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. اللاب العملي الثاني + تشريح كل سطر في <code>ClusterIssuer</code> و <code>Gateway</code> و <code>Redirect</code></h3>
+      <div class="subtabs" data-group="kl2-env">
+        <button class="subtab-btn active" onclick="switchSubtab('kl2-env','vps',this)">VPS مع Let's Encrypt</button>
+        <button class="subtab-btn" onclick="switchSubtab('kl2-env','local',this)">محلي (Self-Signed CA)</button>
+      </div>
+      <div class="subtab-panel active" data-group="kl2-env" data-panel="vps">
+        <div class="code-block">
+          <div class="code-head"><span>cluster-issuer.yaml (HTTP-01 عبر Gateway API)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code># أمر تثبيت cert-manager مع دعم Gateway API (يُنفّذ مرة واحدة على الكلاستر):
+# helm install cert-manager jetstack/cert-manager -n cert-manager --create-namespace \
+#   --set crds.enabled=true --set config.enableGatewayAPI=true
+
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    email: admin@example.com
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: le-staging-key
+    solvers:
+      - http01:
+          gatewayHTTPRoute:
+            parentRefs:
+              - name: traefik-gateway
+                namespace: traefik
+                kind: Gateway</code></pre>
+        </div>
+      </div>
+      <div class="subtab-panel" data-group="kl2-env" data-panel="local">
+        <div class="code-block">
+          <div class="code-head"><span>local-ca-issuer.yaml (للتجربة المحلية بدون دومين عام)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: local-selfsigned
+spec:
+  selfSigned: {}</code></pre>
+        </div>
+      </div>
+
+      <h4>أولاً: تشريح أمر تثبيت <code>cert-manager</code> وملف <code>ClusterIssuer</code></h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر / الحقل</th>
+              <th>وظيفته بالضبط</th>
+              <th>ماذا تعدّل فيه لبيئتك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>--set crds.enabled=true</code><br><code>--set config.enableGatewayAPI=true</code></td>
+              <td>الأول يثبّت تعريفات <code>Certificate</code> و <code>ClusterIssuer</code>، والثاني يُشغّل مراقبة موارد <code>Gateway</code> داخل cert-manager.</td>
+              <td><strong>ثابت دائماً</strong> عند استخدام cert-manager مع Gateway API.</td>
+            </tr>
+            <tr>
+              <td><code>kind: ClusterIssuer</code> (مقابل <code>Issuer</code>)</td>
+              <td><code>ClusterIssuer</code> متاح لكل الـ Namespaces في الكلاستر، بينما <code>Issuer</code> محصور داخل Namespace واحد فقط.</td>
+              <td>استخدم <code>ClusterIssuer</code> لتكتبه مرة واحدة ويخدم كل مشاريعك.</td>
+            </tr>
+            <tr>
+              <td><code>metadata.name: letsencrypt-staging</code></td>
+              <td>الاسم الذي ستستدعيه لاحقاً في Annotation الـ Gateway.</td>
+              <td>أنشئ نسختين: <code>letsencrypt-staging</code> للتجارب، و <code>letsencrypt-prod</code> للإنتاج الفعلي.</td>
+            </tr>
+            <tr>
+              <td><code>spec.acme.email</code> &amp; <code>server</code></td>
+              <td>إيميل التنبيهات + عنوان خادم Let's Encrypt. رابط <code>acme-staging-v02</code> يعطي شهادة اختبار بدون Rate Limit.</td>
+              <td><strong>عدّل الإيميل لإيميلك الحقيقي.</strong> وعند الانتقال للإنتاج استبدل رابط الـ <code>server</code> بـ <code>https://acme-v02.api.letsencrypt.org/directory</code>.</td>
+            </tr>
+            <tr>
+              <td><code>privateKeySecretRef.name</code></td>
+              <td>اسم Secret داخلي ينشئه cert-manager تلقائياً لحفظ مفتاح حسابك في Let's Encrypt (لا تنشئه أنت يدوياً).</td>
+              <td>اختر أي اسم واضح ومختلف بين Staging و Prod (مثلاً <code>le-prod-key</code>).</td>
+            </tr>
+            <tr>
+              <td><code>solvers[].http01.gatewayHTTPRoute.parentRefs</code></td>
+              <td>عند التحقق من الدومين، ينشئ cert-manager مؤقتاً <code>HTTPRoute</code> للمسار <code>/.well-known/acme-challenge/</code> ويعلّقه على هذه البوابة ثم يحذفه فور النجاح.</td>
+              <td>طابق <code>name</code> و <code>namespace</code> مع اسم الـ <code>Gateway</code> الخاصة بك. (لشهادات Wildcard استبدل <code>http01</code> بـ <code>dns01</code> مع Cloudflare API Token).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span>gateway-https-and-redirect.yaml</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: traefik-gateway
+  namespace: traefik
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-staging
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: web
+      port: 8000
+      protocol: HTTP
+      allowedRoutes: { namespaces: { from: All } }
+    - name: websecure
+      port: 8443
+      protocol: HTTPS
+      hostname: "app.example.com"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: app-tls-secret
+      allowedRoutes: { namespaces: { from: All } }
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-to-https-redirect
+  namespace: traefik
+spec:
+  parentRefs:
+    - name: traefik-gateway
+      sectionName: web
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            statusCode: 301</code></pre>
+      </div>
+
+      <h4>ثانياً: تشريح <code>Gateway</code> (HTTPS) و <code>HTTPRoute</code> (التحويل التلقائي 80→443)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر / الحقل</th>
+              <th>معناه ووظيفته</th>
+              <th>ماذا تعدّل فيه لتطبيقاتك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>annotations: cert-manager.io/cluster-issuer</code></td>
+              <td>الشرارة التي تجعل cert-manager يقرأ كل Listener من نوع HTTPS في هذا الـ Gateway ويصدر له شهادة تلقائياً.</td>
+              <td>طابق القيمة مع اسم الـ <code>ClusterIssuer</code> (مثلاً <code>letsencrypt-prod</code> أو <code>local-selfsigned</code> في التجربة المحلية).</td>
+            </tr>
+            <tr>
+              <td><code>listeners[].name: websecure</code> &amp; <code>port: 8443</code></td>
+              <td>نقطة دخول HTTPS على منفذ Traefik الداخلي <code>8443</code> (التي تستقبل من الخارج عبر <code>443</code>).</td>
+              <td>يمكنك إضافة Listener منفصل لكل دومين (مثلاً <code>https-app1</code>، <code>https-app2</code>) أو Listener واحد بدومين Wildcard <code>*.example.com</code> مع DNS-01.</td>
+            </tr>
+            <tr>
+              <td><code>hostname: "app.example.com"</code></td>
+              <td>الدومين الذي سيُطلب له شهادة TLS من Let's Encrypt.</td>
+              <td><strong>غيّره لدومينك الحقيقي</strong> (بعد توجيه سجل A Record في DNS نحو IP الـ VPS).</td>
+            </tr>
+            <tr>
+              <td><code>tls.mode: Terminate</code><br><code>certificateRefs: [{ name: app-tls-secret }]</code></td>
+              <td><code>Terminate</code> يعني أن Traefik يفك تشفير HTTPS عند البوابة ثم يمرر الترافيك للتطبيق، و <code>app-tls-secret</code> هو اسم الـ Secret الذي سيخزن فيه cert-manager الشهادة.</td>
+              <td>اختر اسماً فريداً للـ Secret لكل Listener (لا تنشئه يدوياً — cert-manager سينشئه تلقائياً في نفس Namespace البوابة).</td>
+            </tr>
+            <tr>
+              <td><code>parentRefs[].sectionName: web</code> (في <code>http-to-https-redirect</code>)</td>
+              <td><strong>حاسم جداً!</strong> يربط قاعدة الـ Redirect بمنفذ HTTP (<code>web</code>) فقط. لو نسيت <code>sectionName: web</code> سيُطبَّق التحويل على HTTPS أيضاً ويقع المتصفح في <strong>Infinite Redirect Loop</strong>!</td>
+              <td>ثابت دائماً — وتكتبه مرة واحدة في Namespace <code>traefik</code> فيعمل لكل المواقع.</td>
+            </tr>
+            <tr>
+              <td><code>RequestRedirect: scheme: https, statusCode: 301</code></td>
+              <td>فلتر Gateway API معياري يحوّل كل طلب HTTP إلى HTTPS بشكل دائم (301) — مع بقاء تحدي HTTP-01 يعمل لأنه أكثر تحديداً بالمسار <code>/.well-known/...</code>.</td>
+              <td>ثابت وجاهز للنسخ المباشر.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout tip">
+        <span class="callout-title">كيف أربط أي تطبيق بـ HTTPS بعد تجهيز هذا الـ Gateway؟</span>
+        في ملف <code>HTTPRoute</code> الخاص بتطبيقك، فقط أضف <code>sectionName: websecure</code> تحت <code>parentRefs</code> (حتى لا يتداخل مع Redirect الخاص بـ <code>web</code>) وطابق الـ <code>hostname</code>:
+        <pre><code>spec:
+  parentRefs:
+    - name: traefik-gateway
+      namespace: traefik
+      sectionName: websecure    # الربط المباشر ببوابة HTTPS
+  hostnames: ["app.example.com"]</code></pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. محاكي دورة حياة الشهادة وتشخيص 5 أعطال</h3>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <button class="sim-btn active" onclick="runCertSim('ok', this)">1. إصدار سليم (Ready)</button>
+          <button class="sim-btn" onclick="runCertSim('noflag', this)">2. نسيان enableGatewayAPI</button>
+          <button class="sim-btn" onclick="runCertSim('port80', this)">3. منفذ 80 مغلق</button>
+          <button class="sim-btn" onclick="runCertSim('rate', this)">4. تجاوز Rate Limit</button>
+          <button class="sim-btn" onclick="runCertSim('wildcard', this)">5. Wildcard بـ DNS-01</button>
+        </div>
+        <div class="flow-strip" id="cert-flow"></div>
+        <div class="sim-output" id="cert-out"></div>
+        <div class="sim-verdict" id="cert-verdict"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. اختبار تثبيت الفهم — الدرس الثاني</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) لماذا نفضل <code>cert-manager</code> على مدمج Traefik (<code>acme.json</code>) عند تشغيل أكثر من Pod لـ Traefik في Kubernetes؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! acme.json ملف محلي لا يدعم المشاركة المتزامنة بين عدة Pods في النسخة المجانية، بينما cert-manager يخزن الشهادة كـ K8s Secret مشترك.')">لأن acme.json لا يدعم التزامن بين عدة Pods بينما Secrets مشتركة</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: Traefik v3 المجاني يدعم HTTP-01 و DNS-01 لكن بدون مزامنة HA.')">لأن النسخة المجانية من Traefik لا تدعم Let's Encrypt إطلاقاً</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: cert-manager يعتمد على Let\'s Encrypt أيضاً لكنه ينفصل عن البروكسي.')">لأن cert-manager يصدر شهادات موثوقة بدون التواصل مع Let's Encrypt</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+      <div class="quiz-card">
+        <p class="quiz-q">2) ماذا يحدث إذا نسيت كتابة <code>sectionName: web</code> في ملف <code>http-to-https-redirect</code>؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: بل سيتصل بكلا الـ Listeners (web و websecure) معاً.')">لن يرتبط المسار بالبوابة وسيظهر خطأ NoMatchingParent</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! سيرتبط أيضاً ببوابة websecure (HTTPS) فيظل يحوّل HTTPS إلى HTTPS في حلقة لا نهائية (ERR_TOO_MANY_REDIRECTS).')">سيُطبَّق التحويل على HTTPS أيضاً مما يسبب Infinite Redirect Loop</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: لا يحذف الشهادات؛ المشكلة هي حلقة توجيه في المتصفح.')">سيقوم cert-manager بحذف شهادة TLS المخزنة في الـ Secret</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="lesson-footer-nav">
+      <button class="sim-btn" onclick="showLesson(1)">→ السابق: الدرس 01</button>
+      <button class="sim-btn sim-btn-primary" onclick="showLesson(3)">التالي: الدرس 03 (Canary و ReferenceGrant) ←</button>
+    </div>
+  </article>
+
+  <!-- ==================== LESSON 3 ==================== -->
+  <article class="lesson-section" id="lesson-3">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 03 من 05 • التحكم المتقدم في الترافيك وعزل الموارد</span>
+      <h2>توزيع Canary، فلاتر Gateway API مقابل ExtensionRef، و ReferenceGrant</h2>
+      <p class="subtitle">الإطلاق التدريجي بالأوزان والهيدرز، متى تستخدم فلاتر معيارية ومتى تستدعي <code>Middleware</code> من Traefik، وحل خطأ <code>RefNotPermitted</code>.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. اللاب العملي الثالث + تشريح كامل لكل حقل في <code>Canary</code> و <code>ExtensionRef</code> و <code>ReferenceGrant</code></h3>
+      <div class="code-block">
+        <div class="code-head"><span>canary-and-filters-route.yaml (يوضع في Namespace تطبيقك: frontend)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: app-canary
+  namespace: frontend
+spec:
+  parentRefs:
+    - name: traefik-gateway
+      namespace: traefik
+  hostnames: ["shop.example.com"]
+  rules:
+    # القاعدة 1: أي طلب يحمل الهيدر X-Canary: true يذهب فوراً لـ v2 (لفريق QA)
+    - matches:
+        - headers:
+            - name: X-Canary
+              value: "true"
+      backendRefs:
+        - name: app-v2
+          port: 80
+
+    # القاعدة 2: باقي المستخدمين يُوزَّعون 90% لـ v1 و 10% لـ v2 مع فلاتر
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path:
+              type: ReplacePrefixMatch
+              replacePrefixMatch: /
+        - type: ExtensionRef
+          extensionRef:
+            group: traefik.io
+            kind: Middleware
+            name: api-ratelimit
+      backendRefs:
+        - name: app-v1
+          port: 80
+          weight: 90
+        - name: app-v2
+          port: 80
+          weight: 10</code></pre>
+      </div>
+
+      <h4>أولاً: تشريح <code>canary-and-filters-route.yaml</code> (كيف تعدّله لتطبيقك؟)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>الحقل</th>
+              <th>ماذا يفعل بالضبط؟</th>
+              <th>كيف تعدّله لتطبيقك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>matches[].headers</code></td>
+              <td>قاعدة توجيه مشروطة بهيدر HTTP؛ تُقيَّم قبل التوزيع النسبي وتسمح لفريق الاختبار (QA) بتجربة النسخة الجديدة <code>v2</code> دون التأثير على المستخدمين.</td>
+              <td>غيّر اسم الهيدر وقيمته كما تشاء (مثلاً <code>X-Env: beta</code>) أو احذف القاعدة 1 بالكامل لو أردت توزيع الأوزان فقط.</td>
+            </tr>
+            <tr>
+              <td><code>filters[].URLRewrite</code> + <code>ReplacePrefixMatch: /</code></td>
+              <td>البديل القياسي في Gateway API لـ <code>StripPrefix</code> في Docker: يحوّل <code>/api/orders</code> إلى <code>/orders</code> قبل وصوله للـ Pod.</td>
+              <td><strong>تنبيه مهم:</strong> احذف هذا الفلتر إذا كان تطبيقك يتوقع <code>/api</code> في مساراته الداخلية (وإلا سيعيد 404).</td>
+            </tr>
+            <tr>
+              <td><code>filters[].ExtensionRef</code></td>
+              <td>«جسر توسعة» يستدعي ميزات خاصة بـ Traefik غير موجودة بعد في معيار Gateway API (مثل RateLimit أو BasicAuth أو CrowdSec).</td>
+              <td>اترك <code>group: traefik.io</code> و <code>kind: Middleware</code> ثابتين، وعدّل فقط <code>name:</code> ليطابق اسم الـ <code>Middleware</code> CRD الذي أنشأته في نفس الـ Namespace.</td>
+            </tr>
+            <tr>
+              <td><code>backendRefs[].weight</code></td>
+              <td>يقسّم الترافيك بين نسختين (أو أكثر) حسب النسبة (<code>90 / (90+10) = 90%</code>).</td>
+              <td>عدّل الأرقام تدريجياً أثناء الإطلاق (<code>90/10</code> ← <code>50/50</code> ← <code>0/100</code>)، وتأكد أن خدمتي <code>app-v1</code> و <code>app-v2</code> موجودتان في الكلاستر.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span>referencegrant-and-middleware.yaml</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code># 1) يجب إنشاء ReferenceGrant داخل الـ Namespace المستهدف (payments) وليس frontend!
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-frontend-to-payments
+  namespace: payments
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: frontend
+  to:
+    - group: ""
+      kind: Service
+      name: payments-api
+---
+# 2) Traefik Middleware CRD (يوضع في نفس Namespace الـ HTTPRoute: frontend)
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: api-ratelimit
+  namespace: frontend
+spec:
+  rateLimit:
+    average: 30
+    burst: 60</code></pre>
+      </div>
+
+      <h4>ثانياً: تشريح <code>ReferenceGrant</code> و <code>Middleware</code> CRD</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر / الحقل</th>
+              <th>معناه ووظيفته</th>
+              <th>ماذا تعدّل فيه لمشروعك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>ReferenceGrant → metadata.namespace: payments</code></td>
+              <td><strong>القاعدة الذهبية للعزل:</strong> يُوضع الملف دائماً داخل الـ <strong>Target Namespace</strong> (صاحب الخدمة المحمية)، حتى لا يمنح فريق تطبيق آخر نفسه إذناً للدخول على خدماتك!</td>
+              <td>غيّره إلى اسم الـ Namespace الذي يحتوي الـ <code>Service</code> (أو <code>Secret</code>) المطلوب مشاركته.</td>
+            </tr>
+            <tr>
+              <td><code>spec.from</code> (<code>kind: HTTPRoute</code>, <code>namespace: frontend</code>)</td>
+              <td>يحدد «الزائر» المسموح له بالوصول (أي <code>HTTPRoute</code> قادم من Namespace <code>frontend</code>).</td>
+              <td>عدّل <code>namespace:</code> لاسم الـ Namespace الذي يوجد فيه ملف <code>HTTPRoute</code>.</td>
+            </tr>
+            <tr>
+              <td><code>spec.to</code> (<code>group: ""</code>, <code>kind: Service</code>, <code>name: payments-api</code>)</td>
+              <td>يحدد «الهدف» المسموح بالوصول إليه. علامتا التنصيص الفارغتان <code>""</code> تعنيان مجموعة Kubernetes الأساسية (Core API Group) التي ينتمي إليها <code>Service</code> و <code>Secret</code>.</td>
+              <td>حدّد <code>name:</code> للخدمة بعينها لأقصى أمان (Least Privilege)؛ أو احذف سطر <code>name:</code> للسماح لكل الخدمات داخل ذلك الـ Namespace.</td>
+            </tr>
+            <tr>
+              <td><code>Middleware → apiVersion: traefik.io/v1alpha1</code></td>
+              <td>كائن مخصص لـ Traefik (CRD) يعرّف وسيط RateLimit — وهو المكافئ النظيف لسطور <code>traefik.http.middlewares.*</code> في Docker Labels.</td>
+              <td>ضعه في نفس Namespace الخاص بالـ <code>HTTPRoute</code>، وعدّل <code>average</code> (متوسط الطلبات/ثانية) و <code>burst</code> (ذروة الطلبات الفجائية) حسب طبيعة خدمتك.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. محاكي Canary Splitting وفلاتر Gateway API (مع توليد YAML لحظي)</h3>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <label style="font-weight:700;font-size:0.88rem;">وزن v1: <span id="kw1">90</span>% | وزن v2: <span id="kw2">10</span>%
+            <input type="range" id="kCanaryRange" min="0" max="100" step="10" value="90" oninput="runK8sCanarySim()" style="vertical-align:middle;margin-right:0.5rem;">
+          </label>
+          <label class="toggle-chip"><input type="checkbox" id="k-hdr" checked onchange="runK8sCanarySim()"> توجيه هيدر X-Canary: true لـ v2</label>
+          <label class="toggle-chip"><input type="checkbox" id="k-rw" checked onchange="runK8sCanarySim()"> فلتر URLRewrite (/api → /)</label>
+          <label class="toggle-chip"><input type="checkbox" id="k-ext" onchange="runK8sCanarySim()"> ExtensionRef (Traefik RateLimit)</label>
+        </div>
+        <div class="meter-bar" id="kCanaryMeter"></div>
+        <div class="sim-output" id="kCanaryYaml"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. محاكي <code>ReferenceGrant</code> (عزل الـ Namespaces الافتراضي)</h3>
+      <p>لنفترض أن <code>HTTPRoute</code> موجود في Namespace <code>frontend</code> ويحاول توجيه الترافيك إلى <code>Service</code> في Namespace <code>payments</code>. افتراضياً يمنع Gateway API ذلك لمنع سرقة خدمات الآخرين!</p>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <label class="toggle-chip"><input type="checkbox" id="rg-on" onchange="runRgSim()"> إنشاء ReferenceGrant داخل namespace: payments (الهدف)</label>
+        </div>
+        <div class="flow-strip" id="rg-flow"></div>
+        <div class="sim-output" id="rg-out"></div>
+        <div class="sim-verdict" id="rg-verdict"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. اختبار تثبيت الفهم — الدرس الثالث</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) يريد <code>HTTPRoute</code> في <code>team-a</code> الوصول إلى Service في <code>shared-db</code>. في أي Namespace يجب إنشاء <code>ReferenceGrant</code>؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: لو أُنشئ في team-a لتمكن أي فريق من فتح الوصول لنفسه بلا إذن.')">داخل namespace team-a حيث يوجد ملف HTTPRoute</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! صاحب المورد الهدف (shared-db) هو الوحيد الذي يملك قرار السماح بالوصول إليه.')">داخل namespace shared-db حيث توجد الخدمة المستهدفة</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: traefik namespace يحتوي الـ Gateway لكن الإذن يمنحه مالك الـ Service.')">داخل namespace traefik حيث يعمل متحكم البوابة</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="lesson-footer-nav">
+      <button class="sim-btn" onclick="showLesson(2)">→ السابق: الدرس 02</button>
+      <button class="sim-btn sim-btn-primary" onclick="showLesson(4)">التالي: الدرس 04 (HA والأمان و Metrics) ←</button>
+    </div>
+  </article>
+
+  <!-- ==================== LESSON 4 ==================== -->
+  <article class="lesson-section" id="lesson-4">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 04 من 05 • التشغيل الإنتاجي (Production)</span>
+      <h2>التوافر العالي (HA)، الحفاظ على Real Client IP، وتأمين الـ Pod و Observability</h2>
+      <p class="subtitle">تشريح ملف <code>traefik-prod-values.yaml</code> بالكامل: تصفير أخطاء <code>502</code> أثناء Node Drain، الفرق بين <code>Local</code> و <code>Cluster</code>، واستعلامات PromQL.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. باني <code>traefik-prod-values.yaml</code> + تشريح كل إعداد إنتاجي</h3>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <label class="toggle-chip"><input type="checkbox" id="p-pdb" checked onchange="buildProdYaml()"> PDB + AntiAffinity + preStop</label>
+          <label class="toggle-chip"><input type="checkbox" id="p-sec" checked onchange="buildProdYaml()"> NonRoot + ReadOnlyFS</label>
+          <label class="toggle-chip"><input type="checkbox" id="p-log" checked onchange="buildProdYaml()"> JSON Access Logs</label>
+          <label class="toggle-chip"><input type="checkbox" id="p-prom" checked onchange="buildProdYaml()"> Prometheus ServiceMonitor</label>
+        </div>
+        <div class="code-block">
+          <div class="code-head"><span>traefik-prod-values.yaml (يتحدث لحظياً — يُطبَّق بـ helm upgrade)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code id="prodYamlOut"></code></pre>
+        </div>
+      </div>
+
+      <h4>تشريح كل إعداد في <code>traefik-prod-values.yaml</code> (وماذا تعدّل بين VPS واحد وكلاستر متعدد العقد؟)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>الإعداد في <code>values.yaml</code></th>
+              <th>وظيفته الإنتاجية</th>
+              <th>كيف أضبطه لبيئتي (VPS واحد مقابل كلاستر HA)؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>deployment.replicas: 2</code></td>
+              <td>تشغيل أكثر من نسخة لـ Traefik حتى لا يتوقف الترافيك عند إعادة تشغيل نسخة أو ترقيتها.</td>
+              <td>• على <strong>VPS واحد (k3s)</strong>: اجعلها <code>1</code> أو <code>2</code> (بدون <code>required</code> AntiAffinity).<br>• على <strong>كلاستر متعدد الـ Nodes</strong>: اجعلها <code>2</code> أو <code>3</code> مع <code>podAntiAffinity</code> لتوزيع النسخ على عقد مختلفة.</td>
+            </tr>
+            <tr>
+              <td><code>podDisruptionBudget.minAvailable: 1</code></td>
+              <td>يمنع <code>kubectl drain</code> أو ترقية العقد التلقائية من إيقاف كل نسخ Traefik في نفس اللحظة.</td>
+              <td>ثابت عندما تكون <code>replicas &gt;= 2</code> (لا تفعّله إذا كانت <code>replicas: 1</code> وإلا سيمنع صيانة الـ Node!).</td>
+            </tr>
+            <tr>
+              <td><code>lifecycle.preStop: sleep 10</code></td>
+              <td>يؤخّر إغلاق Traefik لمدة 10 ثوانٍ بعد إرسال إشارة <code>SIGTERM</code> لإعطاء <code>kube-proxy</code> و LoadBalancer وقتاً لإزالة الـ Pod من التوجيه، مما يمنع أخطاء <code>502</code> اللحظية.</td>
+              <td><strong>ثابت وموصى به دائماً</strong> في الإنتاج (يمكن رفعه إلى <code>sleep 15</code> مع AWS NLB/ALB).</td>
+            </tr>
+            <tr>
+              <td><code>service.spec.externalTrafficPolicy: Local</code></td>
+              <td>يمنع SNAT داخل الـ Node فتصل عناوين IP الحقيقية للعملاء إلى Traefik (شرط أساسي لعمل <code>IPAllowList</code> و <code>RateLimit</code> وسجلات الأمان بدقة).</td>
+              <td>• على <strong>VPS واحد (k3s)</strong>: يعمل فوراً وممتاز.<br>• على <strong>كلاستر متعدد الـ Nodes</strong>: تأكد من توزيع Pods على العقد التي تستقبل الترافيك أو نشره كـ <code>DaemonSet</code>.</td>
+            </tr>
+            <tr>
+              <td><code>securityContext</code> (<code>drop: [ALL]</code>, <code>readOnlyRootFilesystem: true</code>, <code>runAsNonRoot: true</code>, <code>runAsUser: 65532</code>)</td>
+              <td>المكافئ الكامل لتقوية الحاوية في الدرس الخامس من Docker: إسقاط كل صلاحيات Linux، قراءة فقط لنظام الملفات، وتشغيل بـ UID غير جذري (65532).</td>
+              <td><strong>ثابت تماماً</strong> — لأن Traefik يستمع داخلياً على 8000 و 8443 (أكبر من 1024) فلا يحتاج حتى صلاحية <code>NET_BIND_SERVICE</code>!</td>
+            </tr>
+            <tr>
+              <td><code>logs.access.enabled: true</code><br><code>format: json</code></td>
+              <td>يطبع سجلات كل الطلبات كـ JSON على <code>stdout</code> لتجمعها أداة مثل Promtail/Loki أو FluentBit.</td>
+              <td>ثابت — ولاحظ أننا نطبعها لـ <code>stdout</code> لا لملف داخلي لأن نظام الملفات <code>readOnlyRootFilesystem: true</code>.</td>
+            </tr>
+            <tr>
+              <td><code>metrics.prometheus.serviceMonitor.enabled: true</code></td>
+              <td>يُنشئ كائن <code>ServiceMonitor</code> تلقائياً ليكتشفه <strong>kube-prometheus-stack</strong> ويبدأ جمع المقاييس فوراً.</td>
+              <td>اجعله <code>true</code> فقط إذا كان <code>kube-prometheus-stack</code> مثبتاً على الكلاستر (وإلا سيفشل Helm لأن CRD الـ ServiceMonitor غير موجود!).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. محاكي Node Drain و Real Client IP</h3>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <label class="toggle-chip"><input type="checkbox" id="ha-rep" checked onchange="runHaSim()"> replicas: 2 + PodDisruptionBudget</label>
+          <label class="toggle-chip"><input type="checkbox" id="ha-prestop" checked onchange="runHaSim()"> lifecycle.preStop (sleep 10s)</label>
+          <label class="toggle-chip"><input type="checkbox" id="ha-local" checked onchange="runHaSim()"> externalTrafficPolicy: Local</label>
+          <button class="sim-btn sim-btn-primary" onclick="runHaSim(true)">تنفيذ kubectl drain node-1</button>
+        </div>
+        <div class="sim-output" id="ha-out"></div>
+        <div class="sim-verdict" id="ha-verdict"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. استعلامات PromQL (RED Metrics) + تشريح معناها</h3>
+      <div class="code-block">
+        <div class="code-head"><span>PromQL — Rate, Errors, Duration</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code># 1) Rate (الطلبات في الثانية لكل Service)
+sum(rate(traefik_service_requests_total[5m])) by (service)
+
+# 2) Error Ratio (نسبة أخطاء 5xx المئوية)
+sum(rate(traefik_service_requests_total{code=~"5.."}[5m]))
+  / sum(rate(traefik_service_requests_total[5m])) * 100
+
+# 3) Duration P95 (أبطأ 5% من الطلبات بالثانية)
+histogram_quantile(0.95, sum(rate(traefik_service_request_duration_seconds_bucket[5m])) by (le, service))</code></pre>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>الجزء في الاستعلام</th>
+              <th>ماذا يعني؟</th>
+              <th>كيف تعدّله لتنبيهاتك في Grafana؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>rate(...[5m])</code></td>
+              <td>يحسب معدل الطلبات في الثانية خلال آخر 5 دقائق من عدّاد تراكمي (Counter).</td>
+              <td>يمكنك تقليل النافذة إلى <code>[1m]</code> لاكتشاف المشاكل أسرع أو <code>[15m]</code> لتقليل التنبيهات الكاذبة.</td>
+            </tr>
+            <tr>
+              <td><code>{code=~"5.."}</code></td>
+              <td>فلتر Regex يلتقط كل أخطاء الخادم (500، 502، 503، 504).</td>
+              <td>أنشئ Alert يشتعل إذا تجاوزت النسبة <code>1%</code> لأكثر من دقيقتين (أو فلتر على خدمة محددة بإضافة <code>service=~"payments.*"</code>).</td>
+            </tr>
+            <tr>
+              <td><code>histogram_quantile(0.95, ...)</code></td>
+              <td>يحسب زمن الاستجابة الذي ينجز تحته 95% من الطلبات (أدق بكثير من المتوسط الحسابي الذي يخفي بطء المستخدمين).</td>
+              <td>للتطبيقات الحساسة راقب <code>0.99</code> (P99) بجانب <code>0.95</code>.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. اختبار تثبيت الفهم — الدرس الرابع</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) فعّلت <code>IPAllowList</code> لحماية لوحة التحكم، لكن كل الطلبات تُرفض لأن السجل يعرض عنوان IP داخلي للـ Node (مثل <code>10.42.0.1</code>). ما السبب والحل؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! Cluster يعمل SNAT فيستبدل IP العميل بـ IP الـ Node؛ التغيير إلى Local يحفظ IP العميل الحقيقي.')">الخدمة تستخدم externalTrafficPolicy: Cluster ويجب تحويلها إلى Local</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: PodDisruptionBudget ينظم إيقاف الـ Pods أثناء الصيانة ولا يغير عناوين IP.')">الخدمة تفتقد PodDisruptionBudget مما يعطل تمرير الهيدر</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: قراءة نظام الملفات readOnlyRootFilesystem لا تؤثر على SNAT.')">تفعيل readOnlyRootFilesystem يمنع حفظ قائمة عناوين IP المسموحة</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="lesson-footer-nav">
+      <button class="sim-btn" onclick="showLesson(3)">→ السابق: الدرس 03</button>
+      <button class="sim-btn sim-btn-primary" onclick="showLesson(5)">التالي: الدرس 05 (غرفة الأعطال والهجرة والمرجع) ←</button>
+    </div>
+  </article>
+
+  <!-- ==================== LESSON 5 ==================== -->
+  <article class="lesson-section" id="lesson-5">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 05 من 05 • Capstone: غرفة الأعطال والهجرة والمقابلات</span>
+      <h2>استكشاف الأعطال المتقدم، الهجرة بدون توقف، والمرجع الشامل</h2>
+      <p class="subtitle">منهجية تشخيص الحوادث الإنتاجية، تحويل Ingress القديم سطراً بسطر إلى Gateway API، قالب الـ 30 ثانية لتطبيقاتك، وأسئلة مقابلات DevOps.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. غرفة عمليات الأعطال (K8s Incident War Room)</h3>
+      <p>اختر حادثاً إنتاجياً، افحص مخرجات <code>kubectl</code>، واكتشف السبب الجذري والحل:</p>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <button class="sim-btn active" onclick="loadIncident(0, this)">حادث 1: 404 مفاجئ</button>
+          <button class="sim-btn" onclick="loadIncident(1, this)">حادث 2: 500 بين Namespaces</button>
+          <button class="sim-btn" onclick="loadIncident(2, this)">حادث 3: شهادة معلّقة Pending</button>
+          <button class="sim-btn" onclick="loadIncident(3, this)">حادث 4: 503 بدون Endpoints</button>
+          <button class="sim-btn" onclick="loadIncident(4, this)">حادث 5: انقطاع أثناء الترقية</button>
+        </div>
+        <div class="sim-output" id="inc-out"></div>
+        <div class="sim-verdict" id="inc-verdict"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. مقارنة الهجرة: Legacy Ingress مقابل Traefik IngressRoute مقابل Gateway API</h3>
+      <div class="subtabs" data-group="mig-tabs">
+        <button class="subtab-btn active" onclick="switchSubtab('mig-tabs','legacy',this)">Legacy Nginx Ingress</button>
+        <button class="subtab-btn" onclick="switchSubtab('mig-tabs','crd',this)">Traefik IngressRoute</button>
+        <button class="subtab-btn" onclick="switchSubtab('mig-tabs','gw',this)">Gateway API (الهدف)</button>
+      </div>
+      <div class="subtab-panel active" data-group="mig-tabs" data-panel="legacy">
+        <div class="code-block">
+          <div class="code-head"><span>networking.k8s.io/v1 Ingress (Annotations-heavy)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: shop-ingress
+  annotations:
+    nginx.ingress.kubernetes.io/rewrite-target: /
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service: { name: shop-svc, port: { number: 80 } }</code></pre>
+        </div>
+      </div>
+      <div class="subtab-panel" data-group="mig-tabs" data-panel="crd">
+        <div class="code-block">
+          <div class="code-head"><span>traefik.io/v1alpha1 IngressRoute (Traefik-specific)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: shop-route
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`shop.example.com`) &amp;&amp; PathPrefix(`/api`)
+      kind: Rule
+      middlewares: [{ name: strip-api }]
+      services: [{ name: shop-svc, port: 80 }]
+  tls:
+    secretName: shop-tls</code></pre>
+        </div>
+      </div>
+      <div class="subtab-panel" data-group="mig-tabs" data-panel="gw">
+        <div class="code-block">
+          <div class="code-head"><span>gateway.networking.k8s.io/v1 HTTPRoute (Vendor-neutral)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop-route
+spec:
+  parentRefs: [{ name: traefik-gateway, namespace: traefik, sectionName: websecure }]
+  hostnames: ["shop.example.com"]
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: /api } }]
+      filters:
+        - type: URLRewrite
+          urlRewrite: { path: { type: ReplacePrefixMatch, replacePrefixMatch: / } }
+      backendRefs: [{ name: shop-svc, port: 80 }]</code></pre>
+        </div>
+      </div>
+
+      <h4>جدول الترجمة السريع: كيف تحوّل كل سطر من Nginx Ingress القديم إلى Gateway API؟</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>في Nginx Ingress القديم</th>
+              <th>المكافئ الحديث في Gateway API</th>
+              <th>أين يوضع؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>spec.ingressClassName: nginx</code></td>
+              <td><code>parentRefs: [{ name: traefik-gateway, namespace: traefik }]</code></td>
+              <td>داخل <code>HTTPRoute</code></td>
+            </tr>
+            <tr>
+              <td><code>nginx.ingress.../rewrite-target: /</code></td>
+              <td><code>filters[].type: URLRewrite</code> + <code>ReplacePrefixMatch</code></td>
+              <td>داخل <code>HTTPRoute</code></td>
+            </tr>
+            <tr>
+              <td><code>nginx.ingress.../ssl-redirect: "true"</code></td>
+              <td><code>HTTPRoute</code> واحد بفلتر <code>RequestRedirect</code> على <code>sectionName: web</code></td>
+              <td>مرة واحدة في Namespace <code>traefik</code></td>
+            </tr>
+            <tr>
+              <td><code>nginx.ingress.../canary-weight: "20"</code></td>
+              <td><code>backendRefs[].weight: 20</code> (أصلي بدون Annotations!)</td>
+              <td>داخل <code>HTTPRoute</code></td>
+            </tr>
+            <tr>
+              <td><code>cert-manager.io/cluster-issuer</code> + <code>spec.tls</code></td>
+              <td>Annotation على الـ <code>Gateway</code> + <code>listeners[].tls.certificateRefs</code></td>
+              <td>داخل <code>Gateway</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout tip">
+        <span class="callout-title">خطة الهجرة بدون توقف (Zero-Downtime Playbook)</span>
+        1) فعّل <code>kubernetesGateway.enabled=true</code> مع إبقاء <code>kubernetesIngress.enabled=true</code> مؤقتاً.<br>
+        2) استخدم أداة CNCF الرسمية <code>ingress2gateway print --providers=ingress-nginx</code> لتحويل ملفات Ingress إلى مسودة <code>HTTPRoute</code>.<br>
+        3) انشر الـ <code>Gateway</code> الجديد على IP/LoadBalancer موازٍ، اختبره عبر <code>curl --resolve</code>، ثم حوّل الـ DNS تدريجياً (Weighted DNS) وأغلق Ingress القديم بعد استقرار الـ Metrics.
+      </div>
+
+      <div class="callout tip">
+        <span class="callout-title">قالب الـ 30 ثانية: كيف تضيف أي تطبيق جديد على كلاستر Kubernetes الإنتاجي؟</span>
+        بمجرد جاهزية الـ <code>Gateway</code> و <code>cert-manager</code>، لا تلمس Traefik أبداً عند إطلاق تطبيق جديد! فقط انسخ هذا القالب واستبدل <strong>4 قيم فقط</strong> (<code>my-app</code>، <code>my-namespace</code>، الدومين، و <code>targetPort</code>):
+        <pre><code>apiVersion: v1
+kind: Service
+metadata:
+  name: my-app-svc
+  namespace: my-namespace
+spec:
+  selector: { app: my-app }
+  ports:
+    - port: 80
+      targetPort: 8000             # ← 1) غيّره لمنفذ تطبيقك الداخلي
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: my-app-route
+  namespace: my-namespace          # ← 2) غيّره لـ Namespace تطبيقك
+spec:
+  parentRefs:
+    - name: traefik-gateway
+      namespace: traefik
+      sectionName: websecure       # ثابت: يربط ببوابة HTTPS
+  hostnames: ["app.yourdomain.com"] # ← 3) غيّره لدومين تطبيقك
+  rules:
+    - matches: [{ path: { type: PathPrefix, value: / } }]
+      backendRefs:
+        - name: my-app-svc         # ← 4) يطابق اسم الـ Service بالأعلى
+          port: 80</code></pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. الورقة المرجعية السريعة لأوامر تشخيص Kubernetes + Traefik</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>الطبقة</th>
+              <th>الأمر التشخيصي السريع</th>
+              <th>ما الذي تبحث عنه؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Gateway</td>
+              <td><code>kubectl describe gateway traefik-gateway -n traefik</code></td>
+              <td><code>Programmed: True</code> وعدد <code>attachedRoutes</code></td>
+            </tr>
+            <tr>
+              <td>HTTPRoute</td>
+              <td><code>kubectl describe httproute &lt;name&gt;</code></td>
+              <td><code>Accepted: True</code> و <code>ResolvedRefs: True</code> (أو <code>RefNotPermitted</code>)</td>
+            </tr>
+            <tr>
+              <td>Certificates</td>
+              <td><code>kubectl get cert,order,challenge -A</code></td>
+              <td><code>Ready: True</code> أو سبب فشل تحدي HTTP-01/DNS-01</td>
+            </tr>
+            <tr>
+              <td>Endpoints</td>
+              <td><code>kubectl get endpoints &lt;svc-name&gt;</code></td>
+              <td>وجود Pod IPs فعلية وعدم كون القائمة <code>&lt;none&gt;</code></td>
+            </tr>
+            <tr>
+              <td>Traefik Logs</td>
+              <td><code>kubectl logs -n traefik -l app.kubernetes.io/name=traefik --tail=100</code></td>
+              <td>حقول <code>DownstreamStatus</code> و <code>OriginStatus</code> و <code>RouterName</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. أهم 5 أسئلة مقابلات DevOps (اضغط لعرض الإجابة النموذجية)</h3>
+      <details class="qa">
+        <summary>س1: كيف تشرح الفرق بين Ingress و Gateway API في دقيقة واحدة في الإنترفيو؟</summary>
+        <div class="qa-body">Ingress كائن واحد يخلط مسؤوليات الشبكة والأمان والتوجيه ويعتمد على Annotations غير قياسية تسبب Vendor Lock-in. أما Gateway API فيفصل الأدوار (<code>GatewayClass</code> للـ Infra، <code>Gateway</code> للـ Platform، <code>HTTPRoute</code> للمطورين)، ويوفر Canary Splitting و Header Matching و Filters بشكل أصلي، مع عزل Namespaces عبر <code>allowedRoutes</code> و <code>ReferenceGrant</code>.</div>
+      </details>
+      <details class="qa">
+        <summary>س2: لماذا يسبب <code>kubectl drain</code> أخطاء 502 لحظية حتى لو كان لديك 3 نسخ من Traefik؟</summary>
+        <div class="qa-body">لأن عملية إرسال <code>SIGTERM</code> للـ Pod وإزالته من قواعد <code>kube-proxy</code> / الـ LoadBalancer تحدث بالتوازي (Asynchronous). بدون <code>preStop: sleep 10</code> يغلق Traefik قبل أن يتوقف الـ LoadBalancer عن إرسال طلبات جديدة له.</div>
+      </details>
+      <details class="qa">
+        <summary>س3: ما التضحية (Trade-off) عند تفعيل <code>externalTrafficPolicy: Local</code>؟</summary>
+        <div class="qa-body">نكسب الحفاظ على عنوان IP الحقيقي للعميل (منع SNAT) وتقليل Hop شبكي إضافي، لكن التضحية هي أن الـ Node التي لا تستضيف Pod لـ Traefik سترفض الترافيك، مما قد يسبب توزيعاً غير متساوٍ للأحمال ما لم ننشر Traefik كـ <code>DaemonSet</code> أو بـ <code>podAntiAffinity</code> متوازن.</div>
+      </details>
+      <details class="qa">
+        <summary>س4: كيف تشخّص شهادة <code>cert-manager</code> عالقة في حالة <code>Pending</code>؟</summary>
+        <div class="qa-body">أتتبع السلسلة بالترتيب: <code>kubectl describe certificate</code> ← ثم <code>certificaterequest</code> ← ثم <code>order</code> ← ثم <code>challenge</code>. غالباً يكون السبب إما نسيان <code>enableGatewayAPI=true</code> أو إغلاق المنفذ 80 أمام Let's Encrypt أو خطأ في سجل DNS.</div>
+      </details>
+      <details class="qa">
+        <summary>س5: متى تختار <code>HTTPRoute</code> معياري ومتى تضطر لاستخدام <code>ExtensionRef</code>؟</summary>
+        <div class="qa-body">أستخدم فلاتر <code>HTTPRoute</code> القياسية لكل ما هو مدعوم أصلاً (Redirect، URLRewrite، HeaderModifier، Traffic Splitting) للحفاظ على سهولة الانتقال بين المتحكمات، ولا ألجأ لـ <code>ExtensionRef</code> إلا لميزات غير موحّدة بعد في المعيار مثل RateLimit أو ForwardAuth أو CrowdSec.</div>
+      </details>
+    </div>
+
+    <div class="card">
+      <h3>5. الاختبار التراكمي الختامي — مسار Kubernetes</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) ما وظيفة أداة <code>ingress2gateway</code> أثناء خطة الهجرة من Nginx Ingress إلى Traefik Gateway API؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! تقرأ موارد Ingress الحالية وتولد مسودة YAML لـ Gateway و HTTPRoute لتسريع الهجرة وتقليل الأخطاء اليدوية.')">تحويل موارد Ingress القائمة تلقائياً لمسودات Gateway API</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: الأداة لا تقوم بترقية الكلاستر ولا بتثبيت cert-manager.')">ترقية نسخة Kubernetes تلقائياً وتثبيت cert-manager بالكلاستر</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: هي أداة تحويل YAML وليست بديلاً عن DNS أو LoadBalancer.')">تحويل الترافيك الفعلي لحظياً بديلاً عن LoadBalancer السحابي</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+      <div class="quiz-card">
+        <p class="quiz-q">2) ظهر <code>503 Service Unavailable</code> من Traefik وباستخدام <code>kubectl describe httproute</code> وجدت <code>Accepted: True</code> و <code>ResolvedRefs: True</code>. ما الخطوة التشخيصية التالية الأسرع؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: طالما Accepted و ResolvedRefs = True فالمشكلة ليست في ReferenceGrant.')">إنشاء مورد ReferenceGrant جديد في namespace البوابة</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! يعني أن التوجيه سليم لكن لا توجد Pods جاهزة خلف الـ Service (مشكلة Selector أو ReadinessProbe).')">فحص kubectl get endpoints للتحقق من وجود Pods جاهزة</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: إعادة تثبيت cert-manager لا تحل غياب Endpoints خلفية.')">حذف وإعادة تثبيت cert-manager وتجديد شهادة TLS</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="source-box">
+      المصادر الرسمية المرجعية: <a href="https://gateway-api.sigs.k8s.io/" target="_blank" rel="noopener">Kubernetes Gateway API Docs</a> • <a href="https://doc.traefik.io/traefik/providers/kubernetes-gateway/" target="_blank" rel="noopener">Traefik Kubernetes Gateway Provider</a> • <a href="https://cert-manager.io/docs/usage/gateway/" target="_blank" rel="noopener">cert-manager Gateway API</a>
+    </div>
+
+    <div class="lesson-footer-nav">
+      <button class="sim-btn" onclick="showLesson(4)">→ السابق: الدرس 04</button>
+      <a class="sim-btn sim-btn-primary" style="text-decoration:none;" href="traefik-docker-complete.html">مراجعة مسار Docker Compose ←</a>
+    </div>
+  </article>
+</main>
+
+<script>
+// ---------- Core Navigation & Shared UI Helpers ----------
+const totalLessons = 5;
+function showLesson(num) {
+  document.body.classList.remove('show-all');
+  document.getElementById('toggleAllBtn').classList.remove('active');
+  document.querySelectorAll('.lesson-section').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('.lesson-tab').forEach(el => el.classList.remove('active'));
+  document.getElementById('lesson-' + num).classList.add('active');
+  document.querySelector('.lesson-tab[data-lesson="' + num + '"]').classList.add('active');
+  document.getElementById('progressFill').style.width = (num / totalLessons * 100) + '%';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function toggleShowAll() {
+  const active = document.body.classList.toggle('show-all');
+  document.getElementById('toggleAllBtn').classList.toggle('active', active);
+}
+
+function switchSubtab(group, panel, btn) {
+  document.querySelectorAll('.subtabs[data-group="' + group + '"] .subtab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('.subtab-panel[data-group="' + group + '"]').forEach(p => {
+    p.classList.toggle('active', p.dataset.panel === panel);
+  });
+}
+
+function copyCode(btn) {
+  const code = btn.closest('.code-block').querySelector('pre').innerText;
+  navigator.clipboard.writeText(code).then(() => {
+    const old = btn.textContent;
+    btn.textContent = 'تم النسخ ✓';
+    setTimeout(() => btn.textContent = old, 1400);
+  });
+}
+
+function checkQuiz(btn, isCorrect, msg) {
+  const card = btn.closest('.quiz-card');
+  card.querySelectorAll('.quiz-opt').forEach(o => { o.disabled = true; });
+  btn.classList.add(isCorrect ? 'correct' : 'wrong');
+  const fb = card.querySelector('.quiz-fb');
+  fb.textContent = msg;
+  fb.style.color = isCorrect ? 'var(--ok)' : 'var(--err)';
+  fb.classList.add('show');
+}
+
+// ---------- Lesson 1 Gateway API Simulator ----------
+function runK8sL1Sim(mode, btn) {
+  if (btn) {
+    btn.closest('.sim-controls').querySelectorAll('.sim-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  const cases = {
+    ok: {
+      nodes: [['GatewayClass: traefik','ok'],['Gateway: web (:80)','ok'],['HTTPRoute: Accepted','ok'],['Svc whoami:80','ok']],
+      out: '$ kubectl describe httproute whoami-route\nStatus:\n  Parents:\n    Conditions:\n      Type: Accepted | Status: True | Reason: Accepted\n      Type: ResolvedRefs | Status: True\n\n$ curl -i -H "Host: whoami.local" http://127.0.0.1\nHTTP/1.1 200 OK',
+      v: 'الربط سليم 100%: الـ Gateway قبل الـ HTTPRoute وتم توجيه الطلب بنجاح.',
+      c: 'ok'
+    },
+    host: {
+      nodes: [['Gateway: web','ok'],['HTTPRoute: whoami.local','warn'],['Request: wrong.local -> 404','err']],
+      out: '$ curl -i -H "Host: wrong.local" http://127.0.0.1\nHTTP/1.1 404 Not Found\n404 page not found',
+      v: 'الـ HTTPRoute مقبول، لكن هيدر Host في الطلب لا يطابق hostnames المعرّفة.',
+      c: 'warn'
+    },
+    ns: {
+      nodes: [['Gateway (ns: traefik, Same)','ok'],['HTTPRoute (ns: apps)','err'],['NotAllowedByListeners','err']],
+      out: '$ kubectl describe httproute app-route -n apps\nStatus:\n  Conditions:\n    Type: Accepted | Status: False | Reason: NotAllowedByListeners',
+      v: 'سياسة allowedRoutes.namespaces في الـ Gateway مضبوطة على Same؛ غيّرها إلى All أو Selector.',
+      c: 'err'
+    },
+    parent: {
+      nodes: [['Gateway: traefik-gateway','ok'],['parentRef: wrong-gw','err'],['NoMatchingParent','err']],
+      out: '$ kubectl describe httproute whoami-route\nStatus:\n  Parents: []  # لم يجد الـ Gateway المذكور في parentRefs',
+      v: 'اسم أو Namespace الخاص بـ parentRefs غير مطابق للـ Gateway الفعلي.',
+      c: 'err'
+    },
+    port: {
+      nodes: [['Gateway','ok'],['HTTPRoute','ok'],['Service port: 8080 (Wrong)','err'],['502 Bad Gateway','err']],
+      out: '$ curl -i -H "Host: whoami.local" http://127.0.0.1\nHTTP/1.1 502 Bad Gateway\n# targetPort لا يطابق المنفذ الفعلي داخل الـ Pod (80)',
+      v: 'الـ HTTPRoute مقبول، لكن منفذ الـ Service أو targetPort خاطئ فتعود 502.',
+      c: 'err'
+    }
+  };
+  const d = cases[mode];
+  document.getElementById('kl1-flow').innerHTML = d.nodes.map((n,i)=>`<span class="flow-node ${n[1]}">${n[0]}</span>${i<d.nodes.length-1?'<span class="flow-arrow">→</span>':''}`).join('');
+  document.getElementById('kl1-out').textContent = d.out;
+  const v = document.getElementById('kl1-verdict');
+  v.textContent = d.v; v.className = 'sim-verdict ' + d.c;
+}
+
+// ---------- Lesson 2 cert-manager Simulator ----------
+function runCertSim(mode, btn) {
+  if (btn) {
+    btn.closest('.sim-controls').querySelectorAll('.sim-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  const cases = {
+    ok: {
+      nodes: [['Gateway Annotation','ok'],['Certificate: Ready','ok'],['HTTP-01 Valid','ok'],['Secret: app-tls','ok']],
+      out: '$ kubectl get certificate -n traefik\nNAME             READY   SECRET           AGE\napp-tls-secret   True    app-tls-secret   45s',
+      v: 'تم إصدار الشهادة وتخزينها في Secret وتفعيل HTTPS على Gateway تلقائياً.',
+      c: 'ok'
+    },
+    noflag: {
+      nodes: [['Gateway Annotation','ok'],['cert-manager (GatewayAPI=false)','err'],['No Certificate Created!','err']],
+      out: '$ kubectl get certificate -A\nNo resources found\n# cert-manager لا يراقب موارد Gateway لأن config.enableGatewayAPI=false',
+      v: 'السبب: لم يتم تفعيل --set config.enableGatewayAPI=true أثناء تثبيت cert-manager.',
+      c: 'err'
+    },
+    port80: {
+      nodes: [['Certificate','ok'],['Order','ok'],['Challenge: Pending','err'],['Firewall blocks :80','err']],
+      out: '$ kubectl describe challenge -n traefik\nReason: Waiting for HTTP-01 challenge propagation: dial tcp x.x.x.x:80: i/o timeout',
+      v: 'خوادم Let\'s Encrypt لم تستطع الوصول للمنفذ 80. افتح المنفذ 80 أو انتقل لتحدي DNS-01.',
+      c: 'err'
+    },
+    rate: {
+      nodes: [['Certificate','ok'],['Order: Errored','err'],['429 Rate Limit','err']],
+      out: 'Status: urn:ietf:params:acme:error:rateLimited\nError creating new order :: too many failed authorizations recently',
+      v: 'تجاوزت حد محاولات Production! استخدم letsencrypt-staging للتجارب دائماً.',
+      c: 'warn'
+    },
+    wildcard: {
+      nodes: [['*.example.com','ok'],['DNS-01 Solver (Cloudflare)','ok'],['TXT _acme-challenge','ok'],['Secret Ready','ok']],
+      out: '$ kubectl get certificate -n traefik\nNAME                READY   SECRET\nwildcard-tls        True    wildcard-tls  # صالح لجميع الدومينات الفرعية',
+      v: 'شهادات Wildcard تتطلب دائماً DNS-01 (وليس HTTP-01) عبر API Token لمزود DNS.',
+      c: 'ok'
+    }
+  };
+  const d = cases[mode];
+  document.getElementById('cert-flow').innerHTML = d.nodes.map((n,i)=>`<span class="flow-node ${n[1]}">${n[0]}</span>${i<d.nodes.length-1?'<span class="flow-arrow">→</span>':''}`).join('');
+  document.getElementById('cert-out').textContent = d.out;
+  const v = document.getElementById('cert-verdict');
+  v.textContent = d.v; v.className = 'sim-verdict ' + d.c;
+}
+
+// ---------- Lesson 3 Canary & ReferenceGrant Simulators ----------
+function runK8sCanarySim() {
+  const w1 = parseInt(document.getElementById('kCanaryRange').value, 10);
+  const w2 = 100 - w1;
+  document.getElementById('kw1').textContent = w1;
+  document.getElementById('kw2').textContent = w2;
+  const hdr = document.getElementById('k-hdr').checked;
+  const rw = document.getElementById('k-rw').checked;
+  const ext = document.getElementById('k-ext').checked;
+
+  document.getElementById('kCanaryMeter').innerHTML =
+    (w1 ? `<div class="meter-v1" style="width:${w1}%">app-v1: ${w1}%</div>` : '') +
+    (w2 ? `<div class="meter-v2" style="width:${w2}%">app-v2: ${w2}%</div>` : '');
+
+  let y = `apiVersion: gateway.networking.k8s.io/v1\nkind: HTTPRoute\nmetadata:\n  name: app-canary\nspec:\n  parentRefs: [{ name: traefik-gateway, namespace: traefik }]\n  rules:\n`;
+  if (hdr) {
+    y += `    - matches:\n        - headers: [{ name: X-Canary, value: "true" }]\n      backendRefs: [{ name: app-v2, port: 80 }]\n`;
+  }
+  y += `    - matches: [{ path: { type: PathPrefix, value: /api } }]\n`;
+  if (rw || ext) {
+    y += `      filters:\n`;
+    if (rw) y += `        - type: URLRewrite\n          urlRewrite: { path: { type: ReplacePrefixMatch, replacePrefixMatch: / } }\n`;
+    if (ext) y += `        - type: ExtensionRef\n          extensionRef: { group: traefik.io, kind: Middleware, name: api-ratelimit }\n`;
+  }
+  y += `      backendRefs:\n        - name: app-v1\n          port: 80\n          weight: ${w1}\n        - name: app-v2\n          port: 80\n          weight: ${w2}`;
+  document.getElementById('kCanaryYaml').textContent = y;
+}
+
+function runRgSim() {
+  const on = document.getElementById('rg-on').checked;
+  const nodes = [
+    ['HTTPRoute (ns: frontend)', 'ok'],
+    [on ? 'ReferenceGrant (ns: payments)' : 'No ReferenceGrant!', on ? 'ok' : 'err'],
+    [on ? 'Service payments-api -> 200 OK' : 'RefNotPermitted -> 500', on ? 'ok' : 'err']
+  ];
+  document.getElementById('rg-flow').innerHTML = nodes.map((n,i)=>`<span class="flow-node ${n[1]}">${n[0]}</span>${i<nodes.length-1?'<span class="flow-arrow">→</span>':''}`).join('');
+  document.getElementById('rg-out').textContent = on
+    ? '$ kubectl describe httproute checkout-route -n frontend\nType: ResolvedRefs | Status: True | Reason: ResolvedRefs\n$ curl https://shop.example.com/pay -> HTTP/2 200 OK'
+    : '$ kubectl describe httproute checkout-route -n frontend\nType: ResolvedRefs | Status: False | Reason: RefNotPermitted\nMessage: Cross-namespace reference to payments/payments-api not permitted\n$ curl https://shop.example.com/pay -> HTTP/2 500 Internal Server Error';
+  const v = document.getElementById('rg-verdict');
+  v.textContent = on
+    ? 'ممتاز! ReferenceGrant في Namespace الهدف سمح بالربط الآمن وتحولت الحالة إلى 200 OK.'
+    : 'مرفوض افتراضياً (RefNotPermitted)! فعّل ReferenceGrant في Namespace payments لحل المشكلة.';
+  v.className = 'sim-verdict ' + (on ? 'ok' : 'err');
+}
+
+// ---------- Lesson 4 HA & Prod YAML Simulators ----------
+function runHaSim(drained) {
+  const rep = document.getElementById('ha-rep').checked;
+  const pre = document.getElementById('ha-prestop').checked;
+  const loc = document.getElementById('ha-local').checked;
+  let lines = [];
+  let issues = [];
+
+  lines.push(loc
+    ? '[Client IP] externalTrafficPolicy: Local -> Traefik sees real client IP (197.45.x.x) -> IPAllowList WORKS'
+    : '[Client IP] externalTrafficPolicy: Cluster -> SNAT masks IP as Node IP (10.42.0.1) -> IPAllowList BROKEN');
+  if (!loc) issues.push('تفعيل Cluster يخفي Real Client IP');
+
+  if (drained) {
+    if (rep && pre) {
+      lines.push('[Node Drain] node-1 draining -> preStop delays SIGTERM 10s while LB drains -> Pod on node-2 serves 100% traffic -> 0 dropped requests!');
+    } else if (!rep) {
+      lines.push('[Node Drain] Single replica terminated! DOWNTIME for ~15s until new Pod starts -> 503 Service Unavailable!');
+      issues.push('انقطاع كامل بسبب نسخة واحدة (replicas: 1)');
+    } else {
+      lines.push('[Node Drain] No preStop hook! Pod exited immediately before kube-proxy updated -> Brief 502 Bad Gateway spike!');
+      issues.push('أخطاء 502 لحظية لغياب preStop');
+    }
+  } else {
+    lines.push('اضغط زر "تنفيذ kubectl drain node-1" لاختبار صمود الكلاستر أثناء الصيانة.');
+  }
+
+  document.getElementById('ha-out').textContent = lines.join('\n');
+  const v = document.getElementById('ha-verdict');
+  if (issues.length === 0) {
+    v.textContent = 'جاهزية إنتاجية عالية: Zero-Downtime Drain + الحفاظ على Real Client IP.';
+    v.className = 'sim-verdict ok';
+  } else {
+    v.textContent = 'مشاكل مرصودة: ' + issues.join(' • ');
+    v.className = 'sim-verdict err';
+  }
+}
+
+function buildProdYaml() {
+  const pdb = document.getElementById('p-pdb').checked;
+  const sec = document.getElementById('p-sec').checked;
+  const log = document.getElementById('p-log').checked;
+  const prom = document.getElementById('p-prom').checked;
+  let y = `deployment:\n  replicas: ${pdb ? 2 : 1}\nservice:\n  spec:\n    externalTrafficPolicy: Local\n`;
+  if (pdb) {
+    y += `podDisruptionBudget:\n  enabled: true\n  minAvailable: 1\nlifecycle:\n  preStop:\n    exec: { command: ["/bin/sh", "-c", "sleep 10"] }\n`;
+  }
+  if (sec) {
+    y += `securityContext:\n  capabilities: { drop: [ALL] }\n  readOnlyRootFilesystem: true\n  runAsNonRoot: true\n  runAsUser: 65532\n`;
+  }
+  if (log) {
+    y += `logs:\n  access:\n    enabled: true\n    format: json\n`;
+  }
+  if (prom) {
+    y += `metrics:\n  prometheus:\n    serviceMonitor:\n      enabled: true\n`;
+  }
+  document.getElementById('prodYamlOut').textContent = y;
+}
+
+// ---------- Lesson 5 Incident War Room ----------
+const incidents = [
+  {
+    out: '$ kubectl describe httproute shop -n shop\nStatus:\n  Parents:\n    Conditions:\n      Type: Accepted | Status: False | Reason: NoMatchingListenerHostname\n# Gateway listener hostname: "*.prod.example.com" | Route hostname: "shop.example.com"',
+    v: 'السبب الجذري: عدم تطابق الدومين مع قيود الـ Listener في Gateway. الحل: اجعل الدومين shop.prod.example.com أو وسّع hostname في الـ Gateway.',
+    c: 'err'
+  },
+  {
+    out: '$ kubectl describe httproute api-route -n web\nStatus:\n  Conditions:\n    Type: ResolvedRefs | Status: False | Reason: RefNotPermitted\n# يحاول web/api-route الوصول إلى core/billing-svc بدون إذن',
+    v: 'السبب الجذري: عزل Namespaces الافتراضي. الحل: أنشئ ReferenceGrant داخل namespace: core يسمح لـ HTTPRoute من namespace: web.',
+    c: 'err'
+  },
+  {
+    out: '$ kubectl describe challenge -n traefik\nState: pending\nReason: Waiting for HTTP-01 challenge propagation: wrong status code 404\n# يوجد HTTPRoute يحول المنفذ 80 إلى 443 لكن الشهادة لم تصدر بعد أو البورت 80 مغلق',
+    v: 'السبب الجذري: Let\'s Encrypt فشل في قراءة مسار /.well-known/acme-challenge/ على المنفذ 80. تحقق من الفايروول ومن تفعيل config.enableGatewayAPI=true.',
+    c: 'warn'
+  },
+  {
+    out: '$ kubectl get endpoints billing-svc -n core\nNAME          ENDPOINTS   AGE\nbilling-svc   <none>      12m\n$ kubectl get pods -n core -> billing-0  0/1  Running (Readiness probe failed)',
+    v: 'السبب الجذري: لا توجد Endpoints جاهزة بسبب فشل ReadinessProbe أو خطأ Selector في Service. المشكلة في التطبيق وليست في Traefik!',
+    c: 'warn'
+  },
+  {
+    out: '# أثناء kubectl drain node-2 ظهرت 40 رسالة 502 Bad Gateway لمدة 4 ثوانٍ\n$ kubectl get deploy traefik -n traefik -o yaml | grep preStop -> (فارغ)',
+    v: 'السبب الجذري: سباق إغلاق (Shutdown Race) بين SIGTERM وتحديث kube-proxy. الحل: إضافة lifecycle.preStop (sleep 10) مع PodDisruptionBudget.',
+    c: 'ok'
+  }
+];
+
+function loadIncident(idx, btn) {
+  if (btn) {
+    btn.closest('.sim-controls').querySelectorAll('.sim-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  const inc = incidents[idx];
+  document.getElementById('inc-out').textContent = inc.out;
+  const v = document.getElementById('inc-verdict');
+  v.textContent = inc.v; v.className = 'sim-verdict ' + inc.c;
+}
+
+// Init simulators on load
+runK8sL1Sim('ok');
+runCertSim('ok');
+runK8sCanarySim();
+runRgSim();
+runHaSim(false);
+buildProdYaml();
+loadIncident(0);
+</script>
+</body>
+</html>

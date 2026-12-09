@@ -1,0 +1,1568 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>مسار Traefik v3 مع Docker Compose — الدروس الخمسة الشاملة (مع الشرح التفصيلي)</title>
+  <link rel="stylesheet" href="traefik-shared.css">
+</head>
+<body data-track="docker">
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-badge">DOCKER</span>
+      <span>مسار Traefik v3 مع Docker Compose</span>
+    </div>
+    <div class="topbar-actions">
+      <button class="btn-ghost" id="toggleAllBtn" onclick="toggleShowAll()">عرض كل الدروس</button>
+      <button class="btn-ghost" onclick="window.print()">طباعة / PDF</button>
+      <a class="track-link" href="traefik-k8s-complete.html">الانتقال لمسار Kubernetes ←</a>
+    </div>
+  </div>
+  <div class="progress-strip"><div class="progress-fill" id="progressFill"></div></div>
+</header>
+
+<main class="container">
+  <section class="hero">
+    <h1>الدليل التفاعلي الشامل: Traefik v3 مع Docker Compose</h1>
+    <p>5 دروس عملية متكاملة مع <strong>تشريح تفصيلي سطراً بسطر لكل <code>command</code> و <code>labels</code> وملفات <code>dynamic/*.yml</code></strong> لتعرف بالضبط أين تضع كل سطر، وما الجزء الثابت، وما الذي تعدّله ليناسب تطبيقاتك الفعلية.</p>
+    <div class="hero-meta">
+      <span class="pill pill-accent">5 دروس تفاعلية مشروحة بالكامل</span>
+      <span class="pill">تشريح كل command و label</span>
+      <span class="pill">6 محاكيات عملية</span>
+      <span class="pill">أوامر PowerShell &amp; Bash</span>
+      <span class="pill">ملف CSS مشترك: traefik-shared.css</span>
+    </div>
+  </section>
+
+  <nav class="lesson-nav" aria-label="التنقل بين الدروس">
+    <button class="lesson-tab active" data-lesson="1" onclick="showLesson(1)">
+      <span class="tab-num">الدرس 01</span>
+      <span class="tab-title">المعمارية والأساسيات</span>
+    </button>
+    <button class="lesson-tab" data-lesson="2" onclick="showLesson(2)">
+      <span class="tab-num">الدرس 02</span>
+      <span class="tab-title">HTTPS والـ Dashboard</span>
+    </button>
+    <button class="lesson-tab" data-lesson="3" onclick="showLesson(3)">
+      <span class="tab-num">الدرس 03</span>
+      <span class="tab-title">Middlewares وعزل الشبكات</span>
+    </button>
+    <button class="lesson-tab" data-lesson="4" onclick="showLesson(4)">
+      <span class="tab-num">الدرس 04</span>
+      <span class="tab-title">File Provider و Canary و Logs</span>
+    </button>
+    <button class="lesson-tab" data-lesson="5" onclick="showLesson(5)">
+      <span class="tab-num">الدرس 05</span>
+      <span class="tab-title">تأمين الإنتاج وجسر K8s</span>
+    </button>
+  </nav>
+
+  <!-- ==================== LESSON 1 ==================== -->
+  <article class="lesson-section active" id="lesson-1">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 01 من 05 • التأسيس والمعمارية</span>
+      <h2>النقلة الذهنية: من Nginx اليدوي إلى الاكتشاف التلقائي في Traefik v3</h2>
+      <p class="subtitle">كيف يقرأ Traefik حاويات Docker لحظياً، أين تضع <code>command:</code> وأين تضع <code>labels:</code>، وكيف تعدّلها لأي تطبيق يخصّك.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. أربع ركائز تحفظها لمدى الحياة (نفسها في Docker و Kubernetes)</h3>
+      <div class="grid-2">
+        <div class="mini-card">
+          <strong>EntryPoints (نقاط الدخول)</strong>
+          المنافذ التي يستمع عليها Traefik من العالم الخارجي مثل <code>:80</code> (web) و <code>:443</code> (websecure). تُعرّف في <code>command:</code> داخل حاوية Traefik فقط.
+        </div>
+        <div class="mini-card">
+          <strong>Routers (الموجّهات)</strong>
+          قواعد مطابقة الطلبات مثل <code>Host(`app.localhost`)</code> أو <code>PathPrefix(`/api`)</code>، وتربط الطلب بالخدمة والـ Middlewares. تُعرّف غالباً في <code>labels:</code> داخل حاوية تطبيقك.
+        </div>
+        <div class="mini-card">
+          <strong>Middlewares (الوسائط)</strong>
+          فلاتر تعالج الطلب أو الرد قبل وصوله للتطبيق: تحويل HTTPS، مصادقة BasicAuth، Rate Limit، وتعديل الهيدرز.
+        </div>
+        <div class="mini-card">
+          <strong>Services (الخدمات الخلفية)</strong>
+          الحاويات الفعلية ومنفذها الداخلي (مثل <code>loadbalancer.server.port=80</code>) التي يتوجه إليها الطلب بعد مطابقة الـ Router.
+        </div>
+      </div>
+
+      <div class="callout info">
+        <span class="callout-title">القاعدة الذهبية: أين أضع <code>command:</code> وأين أضع <code>labels:</code>؟</span>
+        <strong>1) قسم <code>command:</code> (الإعداد الثابت — Static Config):</strong> يوضع <strong>حصرياً داخل خدمة <code>traefik</code></strong> في ملف الـ Compose. وظيفته تشغيل محرك Traefik نفسه (تحديد المنافذ التي يسمع عليها، تفعيل Docker Provider، إعداد Let's Encrypt). أي تعديل فيه يتطلب إعادة تشغيل Traefik.<br>
+        <strong>2) قسم <code>labels:</code> (الإعداد الديناميكي — Dynamic Config):</strong> يوضع <strong>داخل كل حاوية تطبيق تريد نشرها</strong> (مثل <code>whoami</code> أو <code>n8n</code> أو <code>wordpress</code> أو <code>fastapi</code>). الاستثناء الوحيد هو لوحة تحكم Traefik نفسها، فنضع الـ labels الخاصة بها على حاوية <code>traefik</code>. أي تعديل في الـ labels يقرأه Traefik فوراً بمجرد تشغيل التطبيق دون إعادة تشغيل Traefik!
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. قاعدة تشريح أي Label في Traefik (قبل أن تكتب سطراً واحداً)</h3>
+      <p>أكثر ما يربك المبتدئين في Traefik هو طول أسطر الـ <code>labels</code>. السر بسيط جداً: كل سطر يتكون من <strong>3 أجزاء فقط</strong>:</p>
+      <div class="flow-strip">
+        <span class="flow-node">traefik.http.routers.</span>
+        <span class="flow-arrow">+</span>
+        <span class="flow-node warn">اسم_تختاره_أنت</span>
+        <span class="flow-arrow">+</span>
+        <span class="flow-node">.rule=</span>
+        <span class="flow-arrow">+</span>
+        <span class="flow-node ok">القيمة_لتطبيقك</span>
+      </div>
+      <div class="grid-3">
+        <div class="mini-card">
+          <strong>الجزء الرمادي (ثابت — لا تغيّره)</strong>
+          كلمات محجوزة يفهمها Traefik مثل <code>traefik.http.routers.</code> و <code>.rule=</code> و <code>.entrypoints=</code> و <code>traefik.http.services.</code>.
+        </div>
+        <div class="mini-card">
+          <strong>الجزء الأصفر (اسم تعريفي من اختيارك)</strong>
+          مثل <code>whoami</code> في الدرس. غيّره لأي اسم يصف مشروعك (مثل <code>n8n</code> أو <code>blog</code> أو <code>api</code>)، بشرط أن يكون <strong>فريداً</strong> غير مكرر بين حاويتين، وأن يتطابق في كل السطور التابعة لنفس التطبيق.
+        </div>
+        <div class="mini-card">
+          <strong>الجزء الأخضر (قيمة تعدّلها لتطبيقك)</strong>
+          مثل الدومين <code>Host(`n8n.mydomain.com`)</code> أو المنفذ الداخلي الذي يعمل عليه تطبيقك مثل <code>5678</code> أو <code>3000</code>.
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. اللاب العملي الأول + تشريح كامل لكل سطر</h3>
+      <div class="code-block">
+        <div class="code-head"><span>docker-compose.yml (Lesson 01)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>services:
+  traefik:
+    image: traefik:v3.2
+    container_name: traefik
+    command:
+      - "--api.insecure=true"                         # للتجربة المحلية فقط - سنؤمّنه في الدرس 2
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"   # أمان: لا تكشف أي حاوية إلا بـ traefik.enable=true
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "80:80"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  whoami:
+    image: traefik/whoami
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.whoami.rule=Host(`whoami.localhost`)"
+      - "traefik.http.routers.whoami.entrypoints=web"
+      - "traefik.http.services.whoami.loadbalancer.server.port=80"</code></pre>
+      </div>
+
+      <h4>أولاً: تشريح قسم <code>command:</code> و <code>ports:</code> و <code>volumes:</code> (توضع في حاوية <code>traefik</code> فقط)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر</th>
+              <th>ماذا يفعل بالضبط؟</th>
+              <th>هل أعدّله لتطبيقي؟ ومتى؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>--api.insecure=true</code></td>
+              <td>يفتح لوحة تحكم Traefik (Dashboard) على المنفذ <code>8080</code> بدون كلمة سر.</td>
+              <td><strong>احذفه تماماً في الإنتاج!</strong> يُستخدم فقط على جهازك المحلي أثناء التعلم، وسنستبدله في الدرس الثاني بـ <code>--api.dashboard=true</code> مع حماية.</td>
+            </tr>
+            <tr>
+              <td><code>--providers.docker=true</code></td>
+              <td>يخبر Traefik: «راقب Docker Engine واقرأ الحاويات والـ Labels تلقائياً».</td>
+              <td><strong>ثابت دائماً</strong> ما دمت تستخدم Traefik مع Docker.</td>
+            </tr>
+            <tr>
+              <td><code>--providers.docker.exposedbydefault=false</code></td>
+              <td>افتراضياً Traefik يكشف <em>كل</em> حاوية تعمل على السيرفر (حتى Postgres و Redis!). هذا السطر يمنع ذلك ويجبر Traefik على تجاهل أي حاوية لا تحمل <code>traefik.enable=true</code>.</td>
+              <td><strong>ثابت دائماً للأمان</strong> — لا تغيّره إلى <code>true</code> أبداً.</td>
+            </tr>
+            <tr>
+              <td><code>--entrypoints.web.address=:80</code></td>
+              <td>يُنشئ نقطة دخول (EntryPoint) اخترنا لها اسماً هو <code>web</code> وتستمع على المنفذ <code>80</code> داخل حاوية Traefik.</td>
+              <td>يمكنك تغيير كلمة <code>web</code> لأي اسم (مثل <code>http</code>)، بشرط أن تستخدم نفس الاسم لاحقاً في <code>entrypoints=web</code> داخل التطبيقات. لاحقاً سنضيف <code>websecure</code> على <code>:443</code>.</td>
+            </tr>
+            <tr>
+              <td><code>ports: "80:80"</code> و <code>"8080:8080"</code></td>
+              <td>يربط منفذ 80 على جهازك/الـ VPS بمنفذ 80 داخل Traefik (ومنفذ 8080 للـ Dashboard المحلي).</td>
+              <td>لاحظ أنك <strong>لا تفتح <code>ports:</code> لتطبيقاتك الخلفية</strong> مثل <code>whoami</code>؛ لأن كل الترافيك يدخل عبر Traefik فقط. (في الإنتاج نحذف <code>8080:8080</code>).</td>
+            </tr>
+            <tr>
+              <td><code>/var/run/docker.sock:/var/run/docker.sock:ro</code></td>
+              <td>يمنح Traefik قناة قراءة لأحداث Docker ليكتشف الحاويات الجديدة فور تشغيلها.</td>
+              <td><strong>ثابت في التجارب</strong> — وفي الدرس الخامس سنستبدله بـ <code>docker-socket-proxy</code> لأعلى مستوى أمان.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>ثانياً: تشريح قسم <code>labels:</code> (يوضع داخل حاوية تطبيقك أنت — مثل <code>whoami</code> أو <code>n8n</code>)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر</th>
+              <th>ماذا يفعل؟</th>
+              <th>ماذا تعدّل فيه ليناسب تطبيقك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>traefik.enable=true</code></td>
+              <td>إذن صريح لـ Traefik بأن يلتقط هذه الحاوية وينشرها (لأننا أغلقنا النشر التلقائي).</td>
+              <td><strong>ثابت كما هو</strong> في كل حاوية تريد توجيه الترافيك إليها (ولا تضعه أبداً في قواعد البيانات).</td>
+            </tr>
+            <tr>
+              <td><code>traefik.http.routers.whoami.rule=Host(`whoami.localhost`)</code></td>
+              <td>ينشئ Router باسم <code>whoami</code> ويقول: «إذا جاء طلب للدومين <code>whoami.localhost</code> وجّهه لهذه الحاوية». انتبه أن علامة الاقتباس حول الدومين هي Backtick <code>`</code> وليست <code>'</code>.</td>
+              <td>عدّل شيئين:<br>1) اسم الراوتر <code>whoami</code> ← اجعله اسم تطبيقك (مثلاً <code>n8n</code>).<br>2) الدومين داخل <code>Host(`...`)</code> ← اجعله دومينك (مثلاً <code>n8n.example.com</code>).</td>
+            </tr>
+            <tr>
+              <td><code>traefik.http.routers.whoami.entrypoints=web</code></td>
+              <td>يربط هذا الراوتر بنقطة الدخول <code>web</code> (منفذ 80) التي عرّفناها في <code>command:</code>.</td>
+              <td>1) طابق اسم الراوتر (<code>whoami</code> ← اسم تطبيقك).<br>2) عند تفعيل HTTPS في الدرس الثاني ستغيّر <code>web</code> إلى <code>websecure</code>.</td>
+            </tr>
+            <tr>
+              <td><code>traefik.http.services.whoami.loadbalancer.server.port=80</code></td>
+              <td>يخبر Traefik: «التطبيق داخل هذه الحاوية يستمع داخلياً على المنفذ <code>80</code>».</td>
+              <td><strong>أهم تعديل لتطبيقك!</strong> غيّر <code>80</code> إلى المنفذ الداخلي الفعلي لصورة تطبيقك (مثلاً: <code>5678</code> لـ n8n، أو <code>3000</code> لـ Grafana/Node، أو <code>8000</code> لـ FastAPI، أو <code>80</code> لـ WordPress).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout tip">
+        <span class="callout-title">مثال واقعي: كيف تحوّل نفس الـ 4 سطور لتشغيل تطبيق n8n أو Node.js؟</span>
+        لنفترض أنك تريد تشغيل <strong>n8n</strong> (الذي يعمل داخلياً على المنفذ <code>5678</code>) على الدومين <code>n8n.localhost</code>. لن تلمس حاوية Traefik نهائياً! فقط ضع هذه الـ <code>labels</code> داخل خدمة <code>n8n</code> في ملف الـ Compose:
+        <pre style="margin-top:0.5rem;border-radius:8px;"><code>  n8n:
+    image: docker.n8n.io/n8nio/n8n
+    # لاحظ: لا نحتاج ports: "5678:5678" لأن Traefik سيصل له داخلياً
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.n8n.rule=Host(`n8n.localhost`)"
+      - "traefik.http.routers.n8n.entrypoints=web"
+      - "traefik.http.services.n8n.loadbalancer.server.port=5678"</code></pre>
+      </div>
+
+      <div class="subtabs" data-group="dl1-os">
+        <button class="subtab-btn active" onclick="switchSubtab('dl1-os','ps',this)">Windows PowerShell</button>
+        <button class="subtab-btn" onclick="switchSubtab('dl1-os','bash',this)">Linux Bash</button>
+      </div>
+      <div class="subtab-panel active" data-group="dl1-os" data-panel="ps">
+        <div class="code-block">
+          <div class="code-head"><span>PowerShell</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>docker compose up -d
+curl.exe -H "Host: whoami.localhost" http://127.0.0.1
+# افتح لوحة التحكم المحلية: http://localhost:8080/dashboard/</code></pre>
+        </div>
+      </div>
+      <div class="subtab-panel" data-group="dl1-os" data-panel="bash">
+        <div class="code-block">
+          <div class="code-head"><span>Bash</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>docker compose up -d
+curl -H "Host: whoami.localhost" http://127.0.0.1</code></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. محاكي مسار الطلب التفاعلي</h3>
+      <p>اختر سيناريو طلب وشاهد كيف يمر عبر طبقات Traefik أو أين يتوقف:</p>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <button class="sim-btn active" onclick="runDockerL1Sim('ok', this)">طلب سليم (app.localhost)</button>
+          <button class="sim-btn" onclick="runDockerL1Sim('host404', this)">دومين غير مسجّل (unknown.localhost)</button>
+          <button class="sim-btn" onclick="runDockerL1Sim('notexposed', this)">نسيان traefik.enable=true</button>
+          <button class="sim-btn" onclick="runDockerL1Sim('wrongport', this)">منفذ داخلي خاطئ (8080 بدل 80)</button>
+        </div>
+        <div class="flow-strip" id="dl1-flow"></div>
+        <div class="sim-output" id="dl1-out"></div>
+        <div class="sim-verdict" id="dl1-verdict"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>5. اختبار تثبيت الفهم — الدرس الأول</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) لماذا نضبط الخيار <code>--providers.docker.exposedbydefault=false</code> دائماً؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: هو لا يؤثر على سرعة البناء بل على أمان كشف الخدمات.')">لتسريع بناء صور Docker وتقليل استهلاك الذاكرة</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! بدونه سيكشف Traefik حتى قواعد البيانات تلقائياً بمجرد تشغيلها.')">لمنع كشف الحاويات تلقائياً إلا بتصريح صريح عبر Labels</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: الـ Dashboard يتم التحكم فيه عبر --api.dashboard و --api.insecure.')">لإخفاء لوحة التحكم ومنع الدخول إليها من الشبكة المحلية</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+      <div class="quiz-card">
+        <p class="quiz-q">2) لديك تطبيق FastAPI يعمل داخلياً على المنفذ <code>8000</code>؛ ما السطر الصحيح لتوجيه Traefik له؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: لا نحتاج لفتح منفذ 8000 كـ EntryPoint خارجي؛ المستخدم يدخل على 80/443 وTraefik يكلم 8000 داخلياً.')">--entrypoints.web.address=:8000 في command الخاص بـ Traefik</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! هذا السطر يوضع داخل labels تطبيق FastAPI ليخبر Traefik بالمنفذ الداخلي للحاوية.')">traefik.http.services.myapi.loadbalancer.server.port=8000 في labels التطبيق</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: فتح ports على الهوست يتجاوز Traefik ويعرّض التطبيق مباشرة للإنترنت.')">إضافة ports: "8000:8000" فقط بدون أي labels في ملف التطبيق</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="lesson-footer-nav">
+      <span></span>
+      <button class="sim-btn sim-btn-primary" onclick="showLesson(2)">التالي: الدرس 02 (HTTPS والـ Dashboard) ←</button>
+    </div>
+  </article>
+
+  <!-- ==================== LESSON 2 ==================== -->
+  <article class="lesson-section" id="lesson-2">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 02 من 05 • HTTPS وأمان لوحة التحكم</span>
+      <h2>أتمتة شهادات Let's Encrypt وتأمين Traefik Dashboard</h2>
+      <p class="subtitle">التخلص من <code>--api.insecure=true</code>، ربط <code>api@internal</code> بـ HTTPS + BasicAuth، وفهم كل سطر تعدّله لدومينك وإيميلك.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. مقارنة تحديات ACME (HTTP-01 vs DNS-01)</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>التحدي</th>
+              <th>كيف يتحقق Let's Encrypt؟</th>
+              <th>هل يدعم Wildcard (<code>*.domain.com</code>)؟</th>
+              <th>متى تستخدمه؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>HTTP-01</code></td>
+              <td>يطلب ملف تحقق مؤقت على المنفذ 80</td>
+              <td>لا</td>
+              <td>VPS عام له IP حقيقي ومنفذ 80 مفتوح</td>
+            </tr>
+            <tr>
+              <td><code>DNS-01</code></td>
+              <td>ينشئ سجل <code>TXT</code> عبر API مزود DNS (مثل Cloudflare)</td>
+              <td>نعم</td>
+              <td>شهادات Wildcard أو خدمات داخلية مغلقة المنفذ 80</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warn">
+        <span class="callout-title">تحذير Rate Limit وملف acme.json</span>
+        احرص دائماً على إنشاء <code>acme.json</code> بصلاحيات <code>chmod 600</code> (يرفض Traefik التشغيل بصلاحيات 644)، واختبر أولاً على <strong>Let's Encrypt Staging CA</strong> حتى لا يتم حظر دومينك لأسبوع بسبب تجاوز 5 محاولات فاشلة في الساعة.
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. اللاب العملي الثاني + تشريح كل سطر في <code>command:</code> و <code>labels:</code></h3>
+      <div class="subtabs" data-group="dl2-env">
+        <button class="subtab-btn active" onclick="switchSubtab('dl2-env','vps',this)">VPS مع دومين حقيقي (Let's Encrypt)</button>
+        <button class="subtab-btn" onclick="switchSubtab('dl2-env','local',this)">جهاز محلي (بدون دومين حقيقي)</button>
+      </div>
+      <div class="subtab-panel active" data-group="dl2-env" data-panel="vps">
+        <div class="code-block">
+          <div class="code-head"><span>docker-compose.yml (VPS Production HTTPS + Secured Dashboard)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>services:
+  traefik:
+    image: traefik:v3.2
+    container_name: traefik
+    restart: unless-stopped
+    command:
+      - "--api.dashboard=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--certificatesresolvers.le.acme.email=admin@example.com"
+      - "--certificatesresolvers.le.acme.storage=/letsencrypt/acme.json"
+      - "--certificatesresolvers.le.acme.httpchallenge.entrypoint=web"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./letsencrypt:/letsencrypt
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.dashboard.rule=Host(`traefik.example.com`)"
+      - "traefik.http.routers.dashboard.entrypoints=websecure"
+      - "traefik.http.routers.dashboard.tls.certresolver=le"
+      - "traefik.http.routers.dashboard.service=api@internal"
+      - "traefik.http.routers.dashboard.middlewares=dash-auth"
+      - "traefik.http.middlewares.dash-auth.basicauth.users=admin:$$2y$$05$$REPLACE_WITH_ESCAPED_HASH"</code></pre>
+        </div>
+      </div>
+      <div class="subtab-panel" data-group="dl2-env" data-panel="local">
+        <div class="code-block">
+          <div class="code-head"><span>docker-compose.yml (Local Secured Dashboard on HTTP + BasicAuth)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+          <pre><code>services:
+  traefik:
+    image: traefik:v3.2
+    command:
+      - "--api.dashboard=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "80:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.dashboard.rule=Host(`traefik.localhost`)"
+      - "traefik.http.routers.dashboard.entrypoints=web"
+      - "traefik.http.routers.dashboard.service=api@internal"
+      - "traefik.http.routers.dashboard.middlewares=dash-auth"
+      - "traefik.http.middlewares.dash-auth.basicauth.users=admin:$$2y$$05$$REPLACE_WITH_ESCAPED_HASH"</code></pre>
+        </div>
+      </div>
+
+      <h4>أولاً: تشريح السطور الجديدة في <code>command:</code> (داخل حاوية <code>traefik</code> فقط)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر</th>
+              <th>وظيفته بالضبط</th>
+              <th>ماذا تعدّل فيه لبيئتك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>--api.dashboard=true</code></td>
+              <td>يفعّل واجهة الـ Dashboard <em>داخلياً فقط</em> بدون فتح المنفذ 8080، لتقوم أنت بنشرها بأمان عبر Router محمي.</td>
+              <td><strong>ثابت كما هو</strong> — ولا تضعه مع <code>--api.insecure=true</code> أبداً.</td>
+            </tr>
+            <tr>
+              <td><code>--entrypoints.web.http.redirections.entrypoint.to=websecure</code><br><code>--entrypoints.web.http.redirections.entrypoint.scheme=https</code></td>
+              <td>تحويل إجباري شامل (301 Redirect): أي طلب يصل على <code>http://</code> (منفذ 80) يُحوَّل فوراً إلى <code>https://</code> (منفذ 443) لجميع التطبيقات تلقائياً.</td>
+              <td><strong>تكتبه مرة واحدة في Traefik</strong> فيطبق على كل التطبيقات! فقط تأكد أن اسم <code>web</code> و <code>websecure</code> يطابقان أسماء الـ EntryPoints لديك.</td>
+            </tr>
+            <tr>
+              <td><code>--entrypoints.websecure.address=:443</code></td>
+              <td>يُنشئ نقطة دخول ثانية اسمها <code>websecure</code> على منفذ HTTPS القياسي <code>443</code>.</td>
+              <td>ثابت دائماً في أي سيرفر VPS، ومعه تفتح <code>"443:443"</code> في <code>ports:</code>.</td>
+            </tr>
+            <tr>
+              <td><code>--certificatesresolvers.le.acme.email=admin@example.com</code></td>
+              <td>يُنشئ «محرك شهادات» (CertResolver) اخترنا له اسم <code>le</code>، ويحدد إيميلك الذي يرسل عليه Let's Encrypt تنبيهات انتهاء الشهادات.</td>
+              <td><strong>يجب تعديل الإيميل</strong> إلى إيميلك الحقيقي. أما كلمة <code>le</code> فهي اسم من اختيارك (لو غيّرتها إلى <code>mycert</code> يجب تغييرها في كل السطور التي تليها).</td>
+            </tr>
+            <tr>
+              <td><code>--certificatesresolvers.le.acme.storage=/letsencrypt/acme.json</code></td>
+              <td>مكان حفظ الشهادات والمفاتيح الخاصة داخل الحاوية حتى لا تُطلب شهادة جديدة مع كل Restart.</td>
+              <td>تأكد من ربط مجلد دائم في <code>volumes:</code> مثل <code>./letsencrypt:/letsencrypt</code> وإنشاء الملف بصلاحية <code>600</code>.</td>
+            </tr>
+            <tr>
+              <td><code>--certificatesresolvers.le.acme.httpchallenge.entrypoint=web</code></td>
+              <td>يخبر Let's Encrypt: «استخدم نقطة الدخول <code>web</code> (منفذ 80) للتحقق من ملكيتي للدومين».</td>
+              <td>ثابت طالما تستخدم تحدي HTTP-01 على VPS ومنفذ 80 مفتوح. (ملاحظة: Traefik يستثني مسار التحقق تلقائياً من الـ Redirect!).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>ثانياً: تشريح <code>labels:</code> الـ Dashboard (لماذا وضعناها على حاوية <code>traefik</code> نفسها؟)</h4>
+      <p>لأن لوحة التحكم ليست حاوية منفصلة بل هي خدمة مدمجة داخل Traefik نفسه؛ لذلك نضع الـ <code>labels</code> الخاصة بها على حاوية <code>traefik</code>:</p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر</th>
+              <th>معناه</th>
+              <th>ماذا تعدّل فيه؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>traefik.http.routers.dashboard.rule=Host(`traefik.example.com`)</code></td>
+              <td>الدومين الذي ستفتح منه لوحة التحكم.</td>
+              <td><strong>غيّر <code>traefik.example.com</code></strong> إلى الدومين الفرعي الخاص بك (بعد ربطه بـ IP السيرفر في DNS).</td>
+            </tr>
+            <tr>
+              <td><code>traefik.http.routers.dashboard.entrypoints=websecure</code></td>
+              <td>يجعل لوحة التحكم تعمل عبر HTTPS (منفذ 443) فقط.</td>
+              <td>ثابت في الإنتاج (وفي المحلي بدون شهادة تجعله <code>web</code>).</td>
+            </tr>
+            <tr>
+              <td><code>traefik.http.routers.dashboard.tls.certresolver=le</code></td>
+              <td>يأمر Traefik بإصدار شهادة Let's Encrypt تلقائياً لهذا الدومين باستخدام المحرك <code>le</code>.</td>
+              <td>طابق الاسم <code>le</code> مع الاسم الذي اخترته في <code>--certificatesresolvers.&lt;الاسم&gt;</code>.</td>
+            </tr>
+            <tr>
+              <td><code>traefik.http.routers.dashboard.service=api@internal</code></td>
+              <td>يربط الراوتر بالخدمة الداخلية للوحة تحكم Traefik بدلاً من منفذ حاوية خارجية.</td>
+              <td><strong>ثابت حرفياً</strong> — يُستخدم للوحة تحكم Traefik فقط (لا يُستخدم لتطبيقاتك!).</td>
+            </tr>
+            <tr>
+              <td><code>traefik.http.routers.dashboard.middlewares=dash-auth</code></td>
+              <td>يطبّق وسيط الحماية الذي سمّيناه <code>dash-auth</code> على راوتر لوحة التحكم.</td>
+              <td>كلمة <code>dash-auth</code> اسم من اختيارك، المهم أن تطابق السطر الذي يليها.</td>
+            </tr>
+            <tr>
+              <td><code>traefik.http.middlewares.dash-auth.basicauth.users=admin:$$2y$$...</code></td>
+              <td>يعرّف مستخدم وكلمة سر مشفرة (bcrypt) للمصادقة قبل فتح اللوحة.</td>
+              <td><strong>ولّد هاش خاص بك</strong> عبر <code>htpasswd -nbB user 'pass'</code> وحوّل كل <code>$</code> إلى <code>$$</code> بالأداة بالأسفل.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout tip">
+        <span class="callout-title">كيف أفعّل HTTPS تلقائياً لأي تطبيق خاص بي (مثل n8n أو WordPress)؟</span>
+        ببساطة أضف سطرين فقط (غيّر <code>entrypoints</code> إلى <code>websecure</code> وأضف <code>tls.certresolver=le</code>) داخل <code>labels:</code> تطبيقك، ولن تحتاج لـ <code>service=api@internal</code>:
+        <pre style="margin-top:0.5rem;border-radius:8px;"><code>    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.myapp.rule=Host(`app.yourdomain.com`)"
+      - "traefik.http.routers.myapp.entrypoints=websecure"
+      - "traefik.http.routers.myapp.tls.certresolver=le"
+      - "traefik.http.services.myapp.loadbalancer.server.port=3000"</code></pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. أداة تحويل هاش BasicAuth لـ Docker Compose</h3>
+      <p>في <code>docker-compose.yml</code>، علامة <code>$</code> تُفسَّر كمتغير بيئة؛ لذا يجب مضاعفة كل <code>$</code> إلى <code>$$</code>. جرّب لصق هاش <code>htpasswd</code> هنا:</p>
+      <div class="sim-box">
+        <label for="htInput" style="display:block;font-weight:700;margin-bottom:0.4rem;">الهاش الأصلي من <code>htpasswd -nbB admin 'Pass123'</code>:</label>
+        <input id="htInput" class="sim-input" value="admin:$2y$05$eK8fK9sH2mQ4xR7vP1wN0uJ3cL6bT9aZ2dY5gH8jK1mN4pQ7rS0tU" oninput="escapeHash()">
+        <div class="sim-output" id="htOutput"></div>
+        <button class="sim-btn" style="margin-top:0.6rem;" onclick="copyTextById('htOutput', this)">نسخ السطر الجاهز للـ Compose</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. محاكي إصدار الشهادات وحماية الـ Dashboard</h3>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <label class="toggle-chip"><input type="checkbox" id="dl2-insecure" onchange="runDockerL2Sim()"> إبقاء api.insecure=true</label>
+          <label class="toggle-chip"><input type="checkbox" id="dl2-perm" checked onchange="runDockerL2Sim()"> صلاحية acme.json = 600</label>
+          <label class="toggle-chip"><input type="checkbox" id="dl2-auth" checked onchange="runDockerL2Sim()"> تفعيل BasicAuth على Dashboard</label>
+          <label class="toggle-chip"><input type="checkbox" id="dl2-redir" checked onchange="runDockerL2Sim()"> تحويل HTTP→HTTPS تلقائياً</label>
+        </div>
+        <div class="sim-output" id="dl2-out"></div>
+        <div class="sim-verdict" id="dl2-verdict"></div>
+      </div>
+      <div class="callout info">
+        <span class="callout-title">جسر Kubernetes</span>
+        في Kubernetes لن نعتمد على <code>acme.json</code> في بيئة متعددة النسخ (HA)؛ سنستبدله بـ <strong>cert-manager</strong> الذي يخزن الشهادات كـ Kubernetes Secrets مشتركة بين كل الـ Pods.
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>5. اختبار تثبيت الفهم — الدرس الثاني</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) لماذا تفشل مصادقة BasicAuth أحياناً عند لصق هاش <code>htpasswd</code> مباشرة في <code>docker-compose.yml</code>؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! Docker Compose يعتبر $ بداية متغير بيئة، لذا يجب تحويلها إلى $$.')">لأن Docker Compose يفسر علامة الدولار كمتغير بيئة</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: Traefik يدعم bcrypt و md5 و sha1 بسلاسة.')">لأن Traefik لا يدعم تشفير bcrypt في الإصدار الثالث</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: المنفذ 8080 غير مطلوب إطلاقاً عند استخدام api@internal.')">لأن لوحة التحكم تتطلب فتح المنفذ 8080 بجانب 443</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="lesson-footer-nav">
+      <button class="sim-btn" onclick="showLesson(1)">→ السابق: الدرس 01</button>
+      <button class="sim-btn sim-btn-primary" onclick="showLesson(3)">التالي: الدرس 03 (Middlewares والشبكات) ←</button>
+    </div>
+  </article>
+
+  <!-- ==================== LESSON 3 ==================== -->
+  <article class="lesson-section" id="lesson-3">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 03 من 05 • سلاسل المعالجة وعزل الشبكات</span>
+      <h2>الـ Middlewares المتقدمة وعزل شبكات Docker (وحل لغز 504)</h2>
+      <p class="subtitle">بناء خط إنتاج أمني للطلبات، فهم كيف تعرّف الـ Middlewares وتربطها بالـ Router، وعزل قواعد البيانات بأمان.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. اللاب العملي الثالث + تشريح كامل لكل سطر</h3>
+      <div class="code-block">
+        <div class="code-head"><span>docker-compose.yml (Network Isolation + Middlewares Chain)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>networks:
+  proxy-net:
+    name: proxy-net
+  backend-net:
+    internal: true    # معزولة تماماً عن الإنترنت وعن Traefik
+
+services:
+  traefik:
+    image: traefik:v3.2
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=proxy-net"    # الشبكة الافتراضية للتوجيه
+      - "--entrypoints.web.address=:80"
+    ports: ["80:80"]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [proxy-net]
+
+  api-app:
+    image: traefik/whoami
+    networks: [proxy-net, backend-net]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy-net"        # يمنع 504 عند وجود شبكتين
+      - "traefik.http.routers.api.rule=Host(`app.localhost`) &amp;&amp; PathPrefix(`/v1`)"
+      - "traefik.http.routers.api.entrypoints=web"
+      - "traefik.http.routers.api.middlewares=strip-v1,sec-headers,api-limit"
+      - "traefik.http.middlewares.strip-v1.stripprefix.prefixes=/v1"
+      - "traefik.http.middlewares.api-limit.ratelimit.average=20"
+      - "traefik.http.middlewares.api-limit.ratelimit.burst=40"
+      - "traefik.http.middlewares.sec-headers.headers.frameDeny=true"
+      - "traefik.http.middlewares.sec-headers.headers.contentTypeNosniff=true"
+      - "traefik.http.middlewares.sec-headers.headers.stsSeconds=31536000"
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: secret
+    networks: [backend-net]                       # لا يراها Traefik إطلاقاً</code></pre>
+      </div>
+
+      <h4>أولاً: تشريح الشبكات وإعداد <code>command:</code> الجديد</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر ومكانه</th>
+              <th>ماذا يفعل؟</th>
+              <th>كيف تعدّله لمشروعك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>proxy-net: name: proxy-net</code> (في <code>networks:</code>)</td>
+              <td>شبكة مشتركة تجمع Traefik مع واجهات التطبيقات فقط. تثبيت <code>name:</code> يمكّن ملفات <code>docker-compose.yml</code> منفصلة لمشاريع أخرى من الانضمام لنفس الشبكة كـ <code>external: true</code>.</td>
+              <td>سمّها أي اسم واضح (مثل <code>proxy</code> أو <code>traefik-public</code>) واجعل كل تطبيق ويب ينضم إليها.</td>
+            </tr>
+            <tr>
+              <td><code>backend-net: internal: true</code> (في <code>networks:</code>)</td>
+              <td>شبكة داخلية معزولة لا تصل للإنترنت ولا ينضم لها Traefik؛ توضع فيها قواعد البيانات (Postgres/MySQL/Redis) ومعها فقط التطبيق الذي يحتاجها.</td>
+              <td>أنشئ شبكة داخلية منفصلة لكل مشروع (مثلاً <code>shop-db-net</code>) حتى لا ترى التطبيقات قواعد بيانات بعضها.</td>
+            </tr>
+            <tr>
+              <td><code>--providers.docker.network=proxy-net</code> (في <code>command:</code> للـ Traefik)</td>
+              <td>يخبر Traefik: «عندما تكون أي حاوية متصلة بأكثر من شبكة، استخدم دائماً عنوان IP الخاص بها في شبكة <code>proxy-net</code>».</td>
+              <td><strong>غيّر <code>proxy-net</code></strong> ليطابق اسم شبكتك المشتركة بالضبط.</td>
+            </tr>
+            <tr>
+              <td><code>traefik.docker.network=proxy-net</code> (في <code>labels:</code> التطبيق)</td>
+              <td>تأكيد على مستوى الحاوية الواحدة (تجاوز مخصص) يضمن اختيار شبكة <code>proxy-net</code> ومنع خطأ <code>504</code> العشوائي.</td>
+              <td>ضعه داخل أي تطبيق متصل بأكثر من شبكة (مثلاً شبكة Traefik + شبكة Database).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h4>ثانياً: تشريح <code>labels:</code> التوجيه والـ Middlewares (توضع داخل حاوية تطبيقك <code>api-app</code>)</h4>
+      <div class="callout info">
+        <span class="callout-title">كيف يعمل تعريف وربط أي Middleware في Labels؟ (خطوتان دائماً)</span>
+        <strong>الخطوة أ (التعريف):</strong> تخترع اسماً للوسيط وتعرّف خصائصه بصيغة <code>traefik.http.middlewares.&lt;اسم-الوسيط&gt;.&lt;النوع&gt;.&lt;الإعداد&gt;=القيمة</code>.<br>
+        <strong>الخطوة ب (الربط بالراوتر):</strong> تكتب اسم الوسيط في سطر <code>traefik.http.routers.&lt;اسم-الراوتر&gt;.middlewares=اسم1,اسم2</code> (بالترتيب الذي تريد تنفيذه!).
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر</th>
+              <th>وظيفته بالضبط</th>
+              <th>ماذا تعدّل فيه لتطبيقك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>rule=Host(`app.localhost`) &amp;&amp; PathPrefix(`/v1`)</code></td>
+              <td>يطابق الطلب فقط إذا كان الدومين <code>app.localhost</code> <strong>و</strong>المسار يبدأ بـ <code>/v1</code> (مفيد لتوجيه <code>/api</code> للباك-إند و <code>/</code> للفرونت-إند على نفس الدومين).</td>
+              <td>عدّل الدومين والـ Path حسب تطبيقك؛ وإذا كان الدومين كله لتطبيق واحد احذف <code>&amp;&amp; PathPrefix(...)</code>.</td>
+            </tr>
+            <tr>
+              <td><code>middlewares=strip-v1,sec-headers,api-limit</code></td>
+              <td>يربط 3 وسائط بهذا الراوتر وتُنفَّذ بالترتيب من اليسار لليمين.</td>
+              <td>اكتب فقط أسماء الـ Middlewares التي تحتاجها فعلاً لهذا التطبيق، مفصولة بفاصلة <code>,</code> بدون مسافات.</td>
+            </tr>
+            <tr>
+              <td><code>middlewares.strip-v1.stripprefix.prefixes=/v1</code></td>
+              <td>يحذف <code>/v1</code> من الرابط قبل وصوله للتطبيق: العميل يطلب <code>/v1/users</code> فيستلم تطبيقك <code>/users</code>.</td>
+              <td><strong>انتبه:</strong> استخدمه فقط إذا كان تطبيقك لا يتوقع <code>/v1</code> في مساراته. إن كان التطبيق مبرمجاً أصلاً على <code>/v1/users</code> فاحذف هذا الوسيط وإلا سيظهر <code>404</code>!</td>
+            </tr>
+            <tr>
+              <td><code>ratelimit.average=20</code><br><code>ratelimit.burst=40</code></td>
+              <td>يسمح بمتوسط 20 طلباً في الثانية لكل IP، مع سماحية فجائية (Burst) حتى 40 طلباً دفعة واحدة، وبعدها يعيد <code>429 Too Many Requests</code>.</td>
+              <td>عدّل الأرقام حسب نوع الخدمة: لصفحة <code>/login</code> اجعلها صغيرة (مثل <code>average=5, burst=10</code>)، ولـ API عالي الضغط ارفعها (مثل <code>average=100, burst=200</code>).</td>
+            </tr>
+            <tr>
+              <td><code>headers.frameDeny=true</code><br><code>headers.contentTypeNosniff=true</code><br><code>headers.stsSeconds=31536000</code></td>
+              <td>تضيف هيدرز حماية تلقائياً لكل رد:<br>• <code>frameDeny</code> يمنع تضمين موقعك داخل iframe (ضد Clickjacking).<br>• <code>contentTypeNosniff</code> يمنع المتصفح من تخمين نوع الملفات.<br>• <code>stsSeconds</code> يفعّل HSTS لإجبار المتصفح على HTTPS لمدة سنة.</td>
+              <td>• إذا كان موقعك يحتاج أن يُعرض داخل iframe (مثلاً لوحة Grafana مضمّنة) اجعل <code>frameDeny=false</code>.<br>• لا تفعّل <code>stsSeconds</code> إلا على HTTPS حقيقي (وليس <code>localhost</code> HTTP).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout tip">
+        <span class="callout-title">لماذا لا توجد أي <code>labels:</code> على حاوية <code>postgres</code>؟</span>
+        لأن قاعدة البيانات لا يجب أن تكون مكشوفة للإنترنت عبر Traefik أبداً! وبما أن <code>exposedbydefault=false</code> و <code>postgres</code> موضوعة فقط في <code>backend-net</code>، فهي محمية بطبقتين كاملتين.
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. محاكي خط إنتاج الـ Middlewares (Chain)</h3>
+      <p>فعّل أو أوقف الوسائط وشاهد كيف يتغير الطلب الوارد والرد الصادر:</p>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <label class="toggle-chip"><input type="checkbox" id="mw-strip" checked onchange="runMwSim()"> StripPrefix (/api)</label>
+          <label class="toggle-chip"><input type="checkbox" id="mw-rate" checked onchange="runMwSim()"> RateLimit (50 req/s)</label>
+          <label class="toggle-chip"><input type="checkbox" id="mw-sec" checked onchange="runMwSim()"> Security Headers (HSTS/XSS)</label>
+          <label class="toggle-chip"><input type="checkbox" id="mw-gzip" onchange="runMwSim()"> Compress (Gzip/Brotli)</label>
+          <label class="toggle-chip"><input type="checkbox" id="mw-burst" onchange="runMwSim()"> محاكاة هجوم Flood (200 req/s)</label>
+        </div>
+        <div class="flow-strip" id="mw-flow"></div>
+        <div class="sim-output" id="mw-out"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. محاكي عزل الشبكات ومشكلة <code>504 Gateway Timeout</code> الشهيرة</h3>
+      <p>تخيّل حاوية <code>app</code> متصلة بشبكتين: <code>proxy-net</code> (مع Traefik) و <code>backend-net</code> (مع Postgres). ماذا يحدث إن نسيت تحديد <code>traefik.docker.network</code>؟</p>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <label class="toggle-chip"><input type="checkbox" id="net-pin" onchange="runNetSim()"> تحديد traefik.docker.network=proxy-net</label>
+          <button class="sim-btn sim-btn-primary" onclick="runNetSim(true)">إرسال طلب تجريبي للـ App</button>
+        </div>
+        <div class="flow-strip" id="net-flow"></div>
+        <div class="sim-output" id="net-out"></div>
+        <div class="sim-verdict" id="net-verdict"></div>
+      </div>
+      <div class="callout tip">
+        <span class="callout-title">جسر Kubernetes</span>
+        فكرة <code>backend-net: internal</code> تقابل <strong>NetworkPolicy</strong> في Kubernetes، بينما <code>StripPrefix</code> و <code>Headers</code> تقابل فلاتر <strong>Gateway API</strong> الأصلية.
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. اختبار تثبيت الفهم — الدرس الثالث</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) حاوية ويب تعمل بدون مشاكل، لكنها تعيد أحياناً <code>504 Gateway Timeout</code> من خلال Traefik بعد ربطها بشبكة قاعدة البيانات. ما السبب الأرجح؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! Traefik يختار عشوائياً IP من شبكة لا ينتمي إليها ما لم تثبّت traefik.docker.network.')">اختار Traefik عنوان IP الحاوية من شبكة backend-net المعزولة</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: RateLimit يعيد كود 429 Too Many Requests وليس 504.')">تجاوز المستخدم الحد المسموح في وسيط RateLimit المفعّل</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: StripPrefix يغير المسار وقد يسبب 404 لكنه لا يسبب 504 Timeout.')">حذف البادئة عبر StripPrefix أدى لعدم العثور على المسار</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="lesson-footer-nav">
+      <button class="sim-btn" onclick="showLesson(2)">→ السابق: الدرس 02</button>
+      <button class="sim-btn sim-btn-primary" onclick="showLesson(4)">التالي: الدرس 04 (File Provider و Canary) ←</button>
+    </div>
+  </article>
+
+  <!-- ==================== LESSON 4 ==================== -->
+  <article class="lesson-section" id="lesson-4">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 04 من 05 • التوجيه المتقدم والمراقبة</span>
+      <h2>File Provider، توزيع الأحمال Canary، فحص الصحة، و Observability</h2>
+      <p class="subtitle">متى تكتب الإعدادات في ملف <code>dynamic/*.yml</code> بدل <code>labels:</code>، وكيف تقرأ JSON Access Logs وتفعّل Prometheus.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. متى نستخدم File Provider بجانب Docker Provider؟</h3>
+      <ul>
+        <li><strong>توجيه خدمات خارج Docker:</strong> مثل تطبيق يعمل مباشرة على الـ VPS (systemd) أو VM أخرى على شبكتك (مثل Proxmox أو جهاز داخلي عبر Tailscale/WireGuard).</li>
+        <li><strong>تقليل تكرار الـ Labels:</strong> يمكنك تعريف <code>sec-headers</code> مرة واحدة في ملف YAML ثم استدعاؤه من أي حاوية Docker باللاحقة <code>@file</code> (مثل: <code>traefik.http.routers.myapp.middlewares=sec-headers@file</code>).</li>
+        <li><strong>الإعدادات المتقدمة:</strong> مثل <strong>Weighted Canary</strong> وإعدادات <strong>TLS Options</strong> التي يصعب كتابتها كـ Docker Labels.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h3>2. اللاب العملي الرابع + تشريح كامل لكل سطر في <code>command:</code> و <code>dynamic/canary.yml</code></h3>
+      <div class="code-block">
+        <div class="code-head"><span>إضافات Static Command و Volume في docker-compose.yml (داخل حاوية traefik)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>    command:
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=true"
+      - "--accesslog=true"
+      - "--accesslog.format=json"
+      - "--metrics.prometheus=true"
+      - "--metrics.prometheus.addrouterslabels=true"
+      - "--metrics.prometheus.addserviceslabels=true"
+    volumes:
+      - ./dynamic:/etc/traefik/dynamic:ro</code></pre>
+      </div>
+
+      <h4>أولاً: تشريح سطور <code>command:</code> الجديدة (في حاوية <code>traefik</code> فقط)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر</th>
+              <th>ماذا يفعل؟</th>
+              <th>هل أعدّله لتطبيقي؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>--providers.file.directory=/etc/traefik/dynamic</code></td>
+              <td>يخبر Traefik بقراءة كل ملفات <code>.yml</code> داخل هذا المجلد كإعدادات ديناميكية.</td>
+              <td>ثابت — فقط أنشئ مجلد <code>./dynamic</code> بجانب <code>docker-compose.yml</code> واربطه بـ <code>volumes:</code>.</td>
+            </tr>
+            <tr>
+              <td><code>--providers.file.watch=true</code></td>
+              <td>يفعّل المراقبة اللحظية (Hot Reload): بمجرد حفظ أي تعديل في <code>dynamic/*.yml</code> يطبقه Traefik خلال أجزاء من الثانية بدون Restart.</td>
+              <td><strong>ثابت دائماً</strong> لراحتك في التشغيل.</td>
+            </tr>
+            <tr>
+              <td><code>--accesslog=true</code><br><code>--accesslog.format=json</code></td>
+              <td>يسجّل كل طلب HTTP يمر عبر Traefik بصيغة JSON منظمة (سهلة الفلترة بـ <code>jq</code> أو Grafana Loki).</td>
+              <td>في الترافيك الضخم يمكنك لاحقاً إضافة <code>--accesslog.filters.statuscodes=400-599</code> لتسجيل الأخطاء فقط وتوفير مساحة القرص.</td>
+            </tr>
+            <tr>
+              <td><code>--metrics.prometheus=true</code><br><code>--metrics.prometheus.addrouterslabels=true</code><br><code>--metrics.prometheus.addserviceslabels=true</code></td>
+              <td>يفتح نقطة قياس <code>/metrics</code> لـ Prometheus ويضيف اسم كل Router و Service على المقاييس لتعرف أي تطبيق تحديداً بطيء أو يُرجع أخطاء 5xx.</td>
+              <td>فعّلها إذا كنت تستخدم Prometheus/Grafana؛ وإلا يمكنك إزالتها لتقليل استهلاك الذاكرة.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span>dynamic/canary.yml (يُوضع داخل مجلد ./dynamic على السيرفر)</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>http:
+  routers:
+    canary-router:
+      rule: "Host(`canary.localhost`)"
+      entryPoints: ["web"]
+      service: "app-weighted"
+
+  services:
+    app-weighted:
+      weighted:
+        services:
+          - name: app-v1
+            weight: 80
+          - name: app-v2
+            weight: 20
+
+    app-v1:
+      loadBalancer:
+        healthCheck:
+          path: /health
+          interval: 5s
+          timeout: 2s
+        servers:
+          - url: "http://whoami-v1:80"
+
+    app-v2:
+      loadBalancer:
+        healthCheck:
+          path: /health
+          interval: 5s
+          timeout: 2s
+        servers:
+          - url: "http://whoami-v2:80"</code></pre>
+      </div>
+
+      <h4>ثانياً: تشريح <code>dynamic/canary.yml</code> (كيف تعدّله لتطبيقاتك أو لسيرفر خارج Docker؟)</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>الجزء في الملف</th>
+              <th>وظيفته</th>
+              <th>ماذا تعدّل فيه لمشروعك؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>routers.canary-router</code></td>
+              <td>اسم الراوتر وقواعده (بديل لـ <code>traefik.http.routers.*</code> في Labels).</td>
+              <td>غيّر <code>canary-router</code> لاسم مشروعك، وغيّر <code>Host(`...`)</code> لدومينك، وغيّر <code>entryPoints</code> إلى <code>["websecure"]</code> مع إضافة <code>tls: { certResolver: le }</code> على VPS.</td>
+            </tr>
+            <tr>
+              <td><code>service: "app-weighted"</code></td>
+              <td>يربط الراوتر بخدمة التوزيع النسبي المعرّفة بالأسفل.</td>
+              <td>لو أردت توجيه سيرفر واحد خارجي بدون Canary، اربط الراوتر مباشرة باسم الخدمة (مثلاً <code>app-v1</code>) واحذف بلوك <code>app-weighted</code>.</td>
+            </tr>
+            <tr>
+              <td><code>weight: 80</code> / <code>weight: 20</code></td>
+              <td>نسبة الترافيك بين النسخة القديمة (80%) والجديدة (20%).</td>
+              <td>عدّل النسب تدريجياً (مثلاً <code>90/10</code> ← <code>50/50</code> ← <code>0/100</code>) واحفظ الملف فيتغير التوزيع لحظياً!</td>
+            </tr>
+            <tr>
+              <td><code>healthCheck.path: /health</code><br><code>interval: 5s</code> / <code>timeout: 2s</code></td>
+              <td>يرسل Traefik طلباً كل 5 ثوانٍ لمسار <code>/health</code>؛ إن لم يرد بـ 2xx/3xx خلال ثانيتين يخرج الخادم تلقائياً من الخدمة.</td>
+              <td><strong>غيّر <code>/health</code></strong> إلى مسار الفحص الفعلي في تطبيقك (مثل <code>/api/healthz</code> أو <code>/</code>). إذا وضعت مساراً غير موجود يعيد 404 سيعتبر Traefik تطبيقك معطلاً ويحجبه!</td>
+            </tr>
+            <tr>
+              <td><code>url: "http://whoami-v1:80"</code></td>
+              <td>عنوان الخادم الخلفي ومنفذه.</td>
+              <td><strong>المرونة الكبرى هنا:</strong> يمكنك كتابة اسم حاوية Docker على نفس الشبكة (<code>http://my-api:8000</code>) <strong>أو</strong> عنوان IP لسيرفر آخر خارج Docker (مثل <code>http://192.168.1.50:8006</code> لـ Proxmox!).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. محاكي توزيع الأحمال Canary + فحص الصحة (Active Health Check)</h3>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <label style="font-weight:700;font-size:0.88rem;">وزن v1: <span id="w1Val">80</span>% | وزن v2: <span id="w2Val">20</span>%
+            <input type="range" id="canaryRange" min="0" max="100" step="10" value="80" oninput="updateCanarySim()" style="vertical-align:middle;margin-right:0.5rem;">
+          </label>
+          <label class="toggle-chip"><input type="checkbox" id="v2Down" onchange="updateCanarySim()"> تعطيل الخادم v2</label>
+          <label class="toggle-chip"><input type="checkbox" id="hcOn" checked onchange="updateCanarySim()"> تفعيل Active HealthCheck</label>
+          <button class="sim-btn sim-btn-primary" onclick="fireCanaryBurst()">محاكاة 100 طلب</button>
+        </div>
+        <div class="meter-bar" id="canaryMeter"></div>
+        <div class="sim-verdict" id="canaryVerdict"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. فاحص سجلات JSON Access Logs: الفرق الحاسم بين <code>DownstreamStatus</code> و <code>OriginStatus</code></h3>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <button class="sim-btn active" onclick="inspectLog('ok', this)">نجاح (200)</button>
+          <button class="sim-btn" onclick="inspectLog('app500', this)">خطأ من التطبيق (500)</button>
+          <button class="sim-btn" onclick="inspectLog('rate429', this)">حظر RateLimit (429)</button>
+          <button class="sim-btn" onclick="inspectLog('timeout504', this)">تعليق التطبيق (504)</button>
+        </div>
+        <div class="sim-output" id="logOut"></div>
+        <div class="sim-verdict" id="logVerdict"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>5. اختبار تثبيت الفهم — الدرس الرابع</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) في سجل JSON ظهر <code>DownstreamStatus: 429</code> بينما <code>OriginStatus: 0</code>. من الذي رفض الطلب؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! OriginStatus=0 تعني أن الطلب لم يصل للتطبيق الخلفي أصلاً، وTraefik هو من رده (بسبب RateLimit).')">Traefik نفسه قبل وصول الطلب للتطبيق الخلفي</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: لو كان التطبيق الخلفي هو من رد لكان OriginStatus يساوي 429.')">التطبيق الخلفي بسبب امتلاء قاعدة البيانات المتصلة</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: قطع اتصال العميل يعطي عادة 499 وليس 429.')">المتصفح لأن العميل أغلق الاتصال قبل اكتماله</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="lesson-footer-nav">
+      <button class="sim-btn" onclick="showLesson(3)">→ السابق: الدرس 03</button>
+      <button class="sim-btn sim-btn-primary" onclick="showLesson(5)">التالي: الدرس 05 (تأمين الإنتاج والمرجع) ←</button>
+    </div>
+  </article>
+
+  <!-- ==================== LESSON 5 ==================== -->
+  <article class="lesson-section" id="lesson-5">
+    <div class="lesson-header">
+      <span class="lesson-kicker">الدرس 05 من 05 • الإنتاج والمقابلات وجسر K8s</span>
+      <h2>تأمين بيئة الإنتاج (Hardening)، TLS المتقدم، والمرجع الشامل</h2>
+      <p class="subtitle">لماذا يُعد ربط <code>docker.sock</code> مباشرة خطراً أمنياً، تشريح كل سطر أمان في ملف الإنتاج، وقالب 30 ثانية لإضافة أي تطبيق جديد.</p>
+    </div>
+
+    <div class="card">
+      <h3>1. ملفات الإنتاج الجاهزة + تشريح كل سطر أمني</h3>
+      <div class="code-block">
+        <div class="code-head"><span>docker-compose.prod.yml</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>networks:
+  proxy-net:
+    name: proxy-net
+  socket-net:
+    internal: true
+
+services:
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy:0.3
+    restart: unless-stopped
+    environment:
+      CONTAINERS: 1    # قراءة الحاويات فقط (GET)
+      POST: 0          # منع إنشاء أو تعديل أي حاوية
+      EXEC: 0          # منع تنفيذ أوامر داخل الحاويات
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [socket-net]
+
+  traefik:
+    image: traefik:v3.2
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.endpoint=tcp://socket-proxy:2375"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=proxy-net"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=true"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.websecure.address=:443"
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./dynamic:/etc/traefik/dynamic:ro
+      - ./letsencrypt:/letsencrypt
+    networks: [proxy-net, socket-net]</code></pre>
+      </div>
+
+      <h4>أولاً: تشريح إعدادات الأمان في <code>docker-compose.prod.yml</code></h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر ومكانه</th>
+              <th>ماذا يفعل أمنياً؟</th>
+              <th>هل أحتاج لتعديله؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>CONTAINERS: 1</code> / <code>POST: 0</code> / <code>EXEC: 0</code> (في <code>socket-proxy</code>)</td>
+              <td>يضع بوابة HAProxy أمام <code>docker.sock</code> تسمح فقط بطلبات <code>GET /containers</code> وتمنع تماماً إنشاء حاويات أو تنفيذ أوامر (<code>docker exec</code>) حتى لو اخترق أحدهم Traefik.</td>
+              <td><strong>ثابت كما هو</strong> لـ Traefik مع Docker Compose. (إن كنت تستخدم Docker Swarm أضف <code>SERVICES: 1</code> و <code>TASKS: 1</code>).</td>
+            </tr>
+            <tr>
+              <td><code>--providers.docker.endpoint=tcp://socket-proxy:2375</code> (في <code>command:</code> للـ Traefik)</td>
+              <td>بدلاً من ربط ملف <code>docker.sock</code> مباشرة داخل Traefik، يتواصل Traefik عبر الشبكة الداخلية المعزولة <code>socket-net</code> مع <code>socket-proxy</code>.</td>
+              <td>ثابت — فقط تأكد أن اسم الخدمة <code>socket-proxy</code> مطابق لاسمها في الملف.</td>
+            </tr>
+            <tr>
+              <td><code>read_only: true</code></td>
+              <td>يجعل نظام ملفات حاوية Traefik «للقراءة فقط»؛ فلا يستطيع أي مهاجم كتابة ملفات خبيثة داخل الحاوية (باستثناء الـ Volume المربوط <code>/letsencrypt</code>).</td>
+              <td>ثابت — وإذا أردت حفظ ملفات Logs داخل الحاوية اربط لها Volume مخصصاً أو وجّهها إلى <code>stdout</code>.</td>
+            </tr>
+            <tr>
+              <td><code>security_opt: no-new-privileges:true</code></td>
+              <td>يمنع أي عملية داخل الحاوية من رفع صلاحياتها (Privilege Escalation عبر setuid).</td>
+              <td><strong>ثابت وموصى به</strong> في كل حاوياتك الإنتاجية وليس Traefik فقط.</td>
+            </tr>
+            <tr>
+              <td><code>cap_drop: [ALL]</code><br><code>cap_add: [NET_BIND_SERVICE]</code></td>
+              <td>يسحب كل صلاحيات نواة Linux من الحاوية ثم يعيد لها صلاحية واحدة فقط: الاستماع على المنافذ الأقل من 1024 (80 و 443).</td>
+              <td>ثابت تماماً مع Traefik.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="code-block">
+        <div class="code-head"><span>dynamic/tls-security.yml</span><button class="copy-btn" onclick="copyCode(this)">نسخ</button></div>
+        <pre><code>tls:
+  options:
+    default:
+      minVersion: VersionTLS12
+      sniStrict: true
+      cipherSuites:
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256</code></pre>
+      </div>
+
+      <h4>ثانياً: تشريح <code>dynamic/tls-security.yml</code></h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>السطر</th>
+              <th>ماذا يفعل؟</th>
+              <th>هل أحتاج لتعديله؟</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>tls.options.default</code></td>
+              <td>كلمة <code>default</code> هنا كلمة سحرية في Traefik: تجعل هذه السياسة تُطبَّق <strong>تلقائياً على كل راوتر HTTPS</strong> في السيرفر دون أن تكتب أي Label إضافي في تطبيقاتك!</td>
+              <td>اتركها <code>default</code> لتأمين كل مواقعك دفعة واحدة.</td>
+            </tr>
+            <tr>
+              <td><code>minVersion: VersionTLS12</code></td>
+              <td>يرفض بروتوكولات TLS 1.0 و 1.1 القديمة المخترَقة ويقبل فقط TLS 1.2 و TLS 1.3.</td>
+              <td>ثابت (يمكنك رفعه إلى <code>VersionTLS13</code> إذا كانت كل أجهزتك حديثة جداً).</td>
+            </tr>
+            <tr>
+              <td><code>sniStrict: true</code></td>
+              <td>إذا دخل شخص على IP السيرفر مباشرة عبر HTTPS أو بدومين غير معرّف، يرفض Traefik الاتصال فوراً ولا يعرض شهادة Traefik الافتراضية.</td>
+              <td><strong>ثابت دائماً في الإنتاج</strong> لمنع كشف السيرفر أمام أدوات المسح مثل Shodan.</td>
+            </tr>
+            <tr>
+              <td><code>cipherSuites: [...]</code></td>
+              <td>قائمة خوارزميات التشفير القوية المعتمدة لـ TLS 1.2 (أما TLS 1.3 فيختار خوارزمياته القوية تلقائياً).</td>
+              <td>ثابت وجاهز للنسخ المباشر (يحقق تقييم A+ في SSL Labs).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout tip">
+        <span class="callout-title">قالب الـ 30 ثانية: كيف تضيف أي تطبيق جديد على الـ VPS الإنتاجي؟</span>
+        في أي مشروع جديد (سواء في نفس الملف أو في مجلد مستقل له <code>docker-compose.yml</code> خاص)، لا تعدّل شيئاً في Traefik؛ فقط أضف هذه الأسطر لحاوية تطبيقك واستبدل القيم الثلاث (<strong>اسم التطبيق</strong>، <strong>الدومين</strong>، <strong>المنفذ الداخلي</strong>):
+        <pre style="margin-top:0.5rem;border-radius:8px;"><code>networks:
+  proxy-net:
+    external: true   # للانضمام لشبكة Traefik الموجودة مسبقاً
+
+services:
+  my-new-app:
+    image: your-app-image:latest
+    networks: [proxy-net]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy-net"
+      - "traefik.http.routers.my-new-app.rule=Host(`app.yourdomain.com`)"
+      - "traefik.http.routers.my-new-app.entrypoints=websecure"
+      - "traefik.http.routers.my-new-app.tls.certresolver=le"
+      - "traefik.http.services.my-new-app.loadbalancer.server.port=8000"</code></pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. محاكي تأمين الإنتاج والهجمات</h3>
+      <p>فعّل طبقات الحماية الخمس ثم أطلق الهجمات لترى كيف تصمد البنية الإنتاجية:</p>
+      <div class="sim-box">
+        <div class="sim-controls">
+          <label class="toggle-chip"><input type="checkbox" id="h-sock" checked onchange="runHardeningSim()"> docker-socket-proxy (بدل docker.sock)</label>
+          <label class="toggle-chip"><input type="checkbox" id="h-ro" checked onchange="runHardeningSim()"> read_only + cap_drop: ALL</label>
+          <label class="toggle-chip"><input type="checkbox" id="h-tls" checked onchange="runHardeningSim()"> TLS minVersion: 1.2 + Ciphers قوية</label>
+          <label class="toggle-chip"><input type="checkbox" id="h-sni" checked onchange="runHardeningSim()"> sniStrict: true</label>
+          <label class="toggle-chip"><input type="checkbox" id="h-priv" checked onchange="runHardeningSim()"> no-new-privileges: true</label>
+        </div>
+        <div class="sim-controls">
+          <button class="sim-btn sim-btn-primary" onclick="testAttack('escape')">اختبار 1: اختراق Container Escape عبر Socket</button>
+          <button class="sim-btn sim-btn-primary" onclick="testAttack('downgrade')">اختبار 2: اتصال TLS 1.0 قديم</button>
+          <button class="sim-btn sim-btn-primary" onclick="testAttack('sni')">اختبار 3: طلب بدون SNI أو بدومين عشوائي</button>
+        </div>
+        <div class="sim-output" id="hardOut"></div>
+        <div class="sim-verdict" id="hardVerdict"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>3. جسر الانتقال: Docker Labels مقابل Kubernetes</h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>المفهوم</th>
+              <th>Docker Compose</th>
+              <th>Traefik CRD (K8s)</th>
+              <th>Kubernetes Gateway API (المعيار الحديث)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>نقطة الدخول</td>
+              <td><code>--entrypoints.websecure</code></td>
+              <td><code>entryPoints: [websecure]</code></td>
+              <td><code>Gateway.spec.listeners</code></td>
+            </tr>
+            <tr>
+              <td>قواعد التوجيه</td>
+              <td><code>traefik.http.routers.*.rule</code></td>
+              <td><code>IngressRoute</code></td>
+              <td><code>HTTPRoute</code></td>
+            </tr>
+            <tr>
+              <td>تعديل الطلب/الرد</td>
+              <td><code>traefik.http.middlewares.*</code></td>
+              <td><code>Middleware</code> CRD</td>
+              <td><code>HTTPRoute.filters</code> + <code>ExtensionRef</code></td>
+            </tr>
+            <tr>
+              <td>الشهادات التلقائية</td>
+              <td><code>certificatesResolvers</code> + <code>acme.json</code></td>
+              <td><code>cert-manager</code></td>
+              <td><code>cert-manager</code> على <code>Gateway</code></td>
+            </tr>
+            <tr>
+              <td>توزيع Canary</td>
+              <td>File Provider <code>weighted</code></td>
+              <td><code>TraefikService</code></td>
+              <td><code>backendRefs[].weight</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>4. أهم 5 أسئلة مقابلات عمل (اضغط لإظهار الإجابة النموذجية)</h3>
+      <details class="qa">
+        <summary>س1: لماذا ربط <code>/var/run/docker.sock:ro</code> لا يزال غير آمن تماماً في الإنتاج؟</summary>
+        <div class="qa-body">لأن خيار <code>:ro</code> على Unix Socket لا يمنع إرسال طلبات <code>POST</code> إلى Docker Engine API! أي ثغرة داخل Traefik تتيح للمهاجم إرسال <code>POST /containers/create</code> مع <code>privileged: true</code> والسيطرة الكاملة على السيرفر (Root Escape). الحل هو وضع <code>docker-socket-proxy</code> في الوسط ليسمح بطلبات <code>GET /containers</code> فقط.</div>
+      </details>
+      <details class="qa">
+        <summary>س2: ما الفرق العملي بين Nginx Proxy Manager و Traefik في بيئات الـ Microservices؟</summary>
+        <div class="qa-body">Nginx Proxy Manager يعتمد على واجهة رسومية وقاعدة بيانات محلية ويتطلب إعداداً يدوياً لكل خدمة (غير مثالي لـ GitOps). أما Traefik فيكتشف الخدمات تلقائياً من Docker Labels أو Kubernetes API كـ Infrastructure as Code بدون إعادة تشغيل.</div>
+      </details>
+      <details class="qa">
+        <summary>س3: كيف تشخّص خطأ 502 مقابل 504 في Traefik خلال ثوانٍ؟</summary>
+        <div class="qa-body">أقرأ حقول <code>DownstreamStatus</code> و <code>OriginStatus</code> و <code>Duration</code> في JSON Access Logs. الخطأ <code>502 Bad Gateway</code> يعني غالباً منفذ <code>loadbalancer.server.port</code> خاطئ أو التطبيق غير شغال. أما <code>504 Gateway Timeout</code> فيعني غالباً مشكلة شبكة (حاوية على شبكتين بدون <code>traefik.docker.network</code>) أو تعليق التطبيق.</div>
+      </details>
+      <details class="qa">
+        <summary>س4: ماذا تفعل خاصية <code>sniStrict: true</code> ولماذا نفعّلها؟</summary>
+        <div class="qa-body">تمنع Traefik من تقديم شهادة Self-Signed افتراضية عند وصول طلب TLS بدون اسم دومين مطابق (SNI) أو على IP السيرفر مباشرة، مما يغلق اتصال الماسحات العشوائية (Scanners) فوراً ويمنع تسريب معلومات الشهادة.</div>
+      </details>
+      <details class="qa">
+        <summary>س5: كيف تجري Canary Release بدون File Provider أو به؟</summary>
+        <div class="qa-body">في Docker Compose، الـ Weighted Services غير مدعومة بالـ Labels بمرونة كاملة، لذا نستخدم <strong>File Provider</strong> بتعريف <code>weighted</code> service بأوزان مثل 80/20 مع <code>healthCheck</code> لإخراج النسخة الجديدة تلقائياً إن تعثرت.</div>
+      </details>
+    </div>
+
+    <div class="card">
+      <h3>5. الاختبار الشامل النهائي — مسار Docker</h3>
+      <div class="quiz-card">
+        <p class="quiz-q">1) ما الفائدة المباشرة من وضع <code>tecnativa/docker-socket-proxy</code> بين Traefik و <code>docker.sock</code>؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! يحول الصلاحيات إلى قراءة GET للحاويات فقط ويمنع أوامر POST/EXEC.')">تقييد API الـ Docker لقراءة الحاويات فقط ومنع POST</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: هو ليس أداة لتسريع الشهادات بل طبقة عزل أمني.')">تسريع تجديد شهادات Let's Encrypt وتقليل زمن التحقق</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: توزيع الأحمال يتم داخل Traefik وليس في socket-proxy.')">تمكين توزيع الأحمال Canary دون الحاجة إلى File Provider</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+      <div class="quiz-card">
+        <p class="quiz-q">2) في <code>docker-compose.prod.yml</code>، لماذا أضفنا <code>cap_add: [NET_BIND_SERVICE]</code> بعد <code>cap_drop: [ALL]</code>؟</p>
+        <div class="quiz-opts">
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: لا علاقة له بـ DNS بل بالاستماع على المنافذ المحجوزة أقل من 1024.')">للسماح لـ Traefik بالاتصال بمزود Cloudflare لتحدي DNS-01</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, true, 'صحيح! المنافذ أقل من 1024 (مثل 80 و 443) تتطلب صلاحية NET_BIND_SERVICE بعد إسقاط كل الصلاحيات.')">للسماح بالاستماع على المنافذ 80 و 443 بأقل صلاحيات</button>
+          <button class="quiz-opt" onclick="checkQuiz(this, false, 'خطأ: القراءة من الشبكة الداخلية لا تحتاج NET_BIND_SERVICE.')">للسماح للـ Proxy بقراءة ملفات dynamic YAML دون Root</button>
+        </div>
+        <div class="quiz-fb"></div>
+      </div>
+    </div>
+
+    <div class="source-box">
+      المصدر الرسمي المرجعي: <a href="https://doc.traefik.io/traefik/" target="_blank" rel="noopener">Traefik v3 Official Documentation</a> • جاهز للمرحلة التالية؟ افتح <a href="traefik-k8s-complete.html">ملف مسار Kubernetes (Gateway API &amp; cert-manager)</a>.
+    </div>
+
+    <div class="lesson-footer-nav">
+      <button class="sim-btn" onclick="showLesson(4)">→ السابق: الدرس 04</button>
+      <a class="sim-btn sim-btn-primary" style="text-decoration:none;" href="traefik-k8s-complete.html">ابدأ مسار Kubernetes الآن ←</a>
+    </div>
+  </article>
+</main>
+
+<script>
+// ---------- Core Navigation & Shared UI Helpers ----------
+let currentLesson = 1;
+const totalLessons = 5;
+
+function showLesson(num) {
+  currentLesson = num;
+  document.body.classList.remove('show-all');
+  document.getElementById('toggleAllBtn').classList.remove('active');
+  document.querySelectorAll('.lesson-section').forEach(el => el.classList.remove('active'));
+  document.querySelectorAll('.lesson-tab').forEach(el => el.classList.remove('active'));
+  document.getElementById('lesson-' + num).classList.add('active');
+  document.querySelector('.lesson-tab[data-lesson="' + num + '"]').classList.add('active');
+  document.getElementById('progressFill').style.width = (num / totalLessons * 100) + '%';
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function toggleShowAll() {
+  const active = document.body.classList.toggle('show-all');
+  document.getElementById('toggleAllBtn').classList.toggle('active', active);
+}
+
+function switchSubtab(group, panel, btn) {
+  document.querySelectorAll('.subtabs[data-group="' + group + '"] .subtab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('.subtab-panel[data-group="' + group + '"]').forEach(p => {
+    p.classList.toggle('active', p.dataset.panel === panel);
+  });
+}
+
+function copyCode(btn) {
+  const code = btn.closest('.code-block').querySelector('pre').innerText;
+  navigator.clipboard.writeText(code).then(() => {
+    const old = btn.textContent;
+    btn.textContent = 'تم النسخ ✓';
+    setTimeout(() => btn.textContent = old, 1400);
+  });
+}
+
+function copyTextById(id, btn) {
+  const txt = document.getElementById(id).innerText;
+  navigator.clipboard.writeText(txt).then(() => {
+    const old = btn.textContent;
+    btn.textContent = 'تم النسخ ✓';
+    setTimeout(() => btn.textContent = old, 1400);
+  });
+}
+
+function checkQuiz(btn, isCorrect, msg) {
+  const card = btn.closest('.quiz-card');
+  card.querySelectorAll('.quiz-opt').forEach(o => { o.disabled = true; });
+  btn.classList.add(isCorrect ? 'correct' : 'wrong');
+  const fb = card.querySelector('.quiz-fb');
+  fb.textContent = msg;
+  fb.style.color = isCorrect ? 'var(--ok)' : 'var(--err)';
+  fb.classList.add('show');
+}
+
+// ---------- Lesson 1 Simulator ----------
+function runDockerL1Sim(mode, btn) {
+  if (btn) {
+    btn.closest('.sim-controls').querySelectorAll('.sim-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  const map = {
+    ok: {
+      nodes: [['Client :80','ok'],['EntryPoint: web','ok'],['Router: Host(whoami.localhost)','ok'],['Service: whoami:80','ok']],
+      out: '$ curl -i -H "Host: whoami.localhost" http://127.0.0.1\nHTTP/1.1 200 OK\nHostname: 9a4f2c1b0e\nIP: 172.18.0.3',
+      verdict: 'نجح المسار بالكامل! طابق Router الهيدر ومرّر الطلب للـ Container عبر منفذه الداخلي 80.',
+      cls: 'ok'
+    },
+    host404: {
+      nodes: [['Client :80','ok'],['EntryPoint: web','ok'],['No Matching Router','err']],
+      out: '$ curl -i -H "Host: unknown.localhost" http://127.0.0.1\nHTTP/1.1 404 Not Found\n404 page not found',
+      verdict: 'خطأ 404 من Traefik: لم يطابق أي Router قاعدة Host(`unknown.localhost`).',
+      cls: 'err'
+    },
+    notexposed: {
+      nodes: [['Client :80','ok'],['EntryPoint: web','ok'],['Router ignored (exposedByDefault=false)','err']],
+      out: '$ curl -i -H "Host: whoami.localhost" http://127.0.0.1\nHTTP/1.1 404 Not Found\n# الحاوية شغالة لكن بدون label: traefik.enable=true',
+      verdict: 'بسبب exposedbydefault=false تجاهل Traefik الحاوية تماماً. أضف traefik.enable=true.',
+      cls: 'warn'
+    },
+    wrongport: {
+      nodes: [['Client :80','ok'],['EntryPoint: web','ok'],['Router: Matched','ok'],['Service: whoami:8080 (Refused)','err']],
+      out: '$ curl -i -H "Host: whoami.localhost" http://127.0.0.1\nHTTP/1.1 502 Bad Gateway\n# dial tcp 172.18.0.3:8080: connect: connection refused',
+      verdict: 'خطأ 502 Bad Gateway: الراوتر سليم، لكن المنفذ الداخلي في loadbalancer.server.port غير مطابق لمنفذ التطبيق.',
+      cls: 'err'
+    }
+  };
+  const d = map[mode];
+  document.getElementById('dl1-flow').innerHTML = d.nodes.map((n,i) =>
+    `<span class="flow-node ${n[1]}">${n[0]}</span>${i<d.nodes.length-1?'<span class="flow-arrow">→</span>':''}`
+  ).join('');
+  document.getElementById('dl1-out').textContent = d.out;
+  const v = document.getElementById('dl1-verdict');
+  v.textContent = d.verdict;
+  v.className = 'sim-verdict ' + d.cls;
+}
+
+// ---------- Lesson 2 Hash Escaper & Simulator ----------
+function escapeHash() {
+  const val = document.getElementById('htInput').value.trim();
+  const escaped = val.replace(/\$/g, '$$$$');
+  document.getElementById('htOutput').textContent =
+    `- "traefik.http.middlewares.dash-auth.basicauth.users=${escaped}"`;
+}
+
+function runDockerL2Sim() {
+  const insecure = document.getElementById('dl2-insecure').checked;
+  const permOk = document.getElementById('dl2-perm').checked;
+  const auth = document.getElementById('dl2-auth').checked;
+  const redir = document.getElementById('dl2-redir').checked;
+  let logs = [];
+  let issues = [];
+
+  if (!permOk) {
+    logs.push('ERR Permissions 644 for /letsencrypt/acme.json are too open, please use 600');
+    issues.push('فشل إصدار HTTPS بسبب صلاحيات acme.json');
+  } else {
+    logs.push('INF ACME storage /letsencrypt/acme.json loaded (0600) — TLS Certificate Ready');
+  }
+  if (insecure) {
+    logs.push('WRN api.insecure=true exposes Dashboard on :8080 WITHOUT authentication!');
+    issues.push('ثغرة خطيرة: لوحة التحكم مكشوفة بدون كلمة سر على المنفذ 8080');
+  } else if (!auth) {
+    logs.push('WRN Dashboard routed via api@internal without BasicAuth middleware');
+    issues.push('لوحة التحكم متاحة للعامة بدون BasicAuth');
+  } else {
+    logs.push('INF Dashboard protected via HTTPS + BasicAuth (api@internal)');
+  }
+  logs.push(redir ? 'INF EntryPoint web (:80) -> Permanent 301 Redirect to websecure (:443)' : 'WRN HTTP traffic on :80 is NOT redirected to HTTPS');
+
+  document.getElementById('dl2-out').textContent = logs.join('\n');
+  const v = document.getElementById('dl2-verdict');
+  if (issues.length === 0 && redir) {
+    v.textContent = 'ممتاز! إعداد HTTPS ولوحة التحكم مطابق لمعايير الإنتاج.';
+    v.className = 'sim-verdict ok';
+  } else {
+    v.textContent = 'تنبيهات أمنية: ' + (issues.length ? issues.join(' • ') : 'فعّل التحويل التلقائي من HTTP إلى HTTPS.');
+    v.className = 'sim-verdict ' + (issues.length ? 'err' : 'warn');
+  }
+}
+
+// ---------- Lesson 3 Simulators ----------
+function runMwSim() {
+  const strip = document.getElementById('mw-strip').checked;
+  const rate = document.getElementById('mw-rate').checked;
+  const sec = document.getElementById('mw-sec').checked;
+  const gzip = document.getElementById('mw-gzip').checked;
+  const burst = document.getElementById('mw-burst').checked;
+
+  let nodes = [['GET /api/users', 'ok']];
+  if (rate) nodes.push(['RateLimit (50/s)', burst ? 'err' : 'ok']);
+  if (burst && rate) {
+    document.getElementById('mw-flow').innerHTML = nodes.map((n,i)=>`<span class="flow-node ${n[1]}">${n[0]}</span>${i<nodes.length-1?'<span class="flow-arrow">→</span>':''}`).join('');
+    document.getElementById('mw-out').textContent = 'HTTP/1.1 429 Too Many Requests\nRetry-After: 1\n# تم حظر هجوم الـ Flood قبل وصوله للتطبيق الخلفي!';
+    return;
+  }
+  if (strip) nodes.push(['StripPrefix (/api → /)', 'ok']);
+  nodes.push([strip ? 'App receives: /users' : 'App receives: /api/users', 'ok']);
+  if (sec) nodes.push(['+HSTS & X-Frame-Options', 'ok']);
+  if (gzip) nodes.push(['+Content-Encoding: gzip', 'ok']);
+
+  document.getElementById('mw-flow').innerHTML = nodes.map((n,i)=>`<span class="flow-node ${n[1]}">${n[0]}</span>${i<nodes.length-1?'<span class="flow-arrow">→</span>':''}`).join('');
+  let res = `Request forwarded to Backend: GET ${strip ? '/users' : '/api/users'}\n\nHTTP/1.1 200 OK`;
+  if (sec) res += '\nStrict-Transport-Security: max-age=31536000\nX-Frame-Options: DENY\nX-Content-Type-Options: nosniff';
+  if (gzip) res += '\nContent-Encoding: gzip (Saved ~70% bandwidth)';
+  if (burst && !rate) res += '\n\n[WARNING] 200 req/s وصلت مباشرة للتطبيق بدون RateLimit!';
+  document.getElementById('mw-out').textContent = res;
+}
+
+let netToggle = false;
+function runNetSim(flip) {
+  const pinned = document.getElementById('net-pin').checked;
+  if (flip) netToggle = !netToggle;
+  const ok = pinned || !netToggle;
+  const chosenNet = ok ? 'proxy-net (172.20.0.5)' : 'backend-net (172.25.0.8)';
+  const nodes = [
+    ['Traefik (proxy-net)', 'ok'],
+    ['Target IP: ' + chosenNet, ok ? 'ok' : 'err'],
+    [ok ? '200 OK from App' : '504 Gateway Timeout', ok ? 'ok' : 'err']
+  ];
+  document.getElementById('net-flow').innerHTML = nodes.map((n,i)=>`<span class="flow-node ${n[1]}">${n[0]}</span>${i<nodes.length-1?'<span class="flow-arrow">→</span>':''}`).join('');
+  document.getElementById('net-out').textContent = ok
+    ? `Traefik dialed ${chosenNet} -> Reachable on shared proxy-net -> 200 OK`
+    : `Traefik dialed ${chosenNet} -> UNREACHABLE (Traefik is NOT on backend-net!) -> 504 Gateway Timeout`;
+  const v = document.getElementById('net-verdict');
+  v.textContent = pinned
+    ? 'مستقر 100%: لأن traefik.docker.network=proxy-net يجبر Traefik دائماً على استخدام IP الشبكة المشتركة.'
+    : (ok ? 'نجح هذا الطلب بالصدفة! اضغط "إرسال طلب تجريبي" مجدداً لترى ماذا يحدث عند إعادة التشغيل.' : 'حدث خطأ 504! اختار Traefik عنوان backend-net المعزولة. فعّل خيار traefik.docker.network لحلها نهائياً.');
+  v.className = 'sim-verdict ' + (pinned ? 'ok' : (ok ? 'warn' : 'err'));
+}
+
+// ---------- Lesson 4 Simulators ----------
+function updateCanarySim() {
+  const w1 = parseInt(document.getElementById('canaryRange').value, 10);
+  const w2 = 100 - w1;
+  document.getElementById('w1Val').textContent = w1;
+  document.getElementById('w2Val').textContent = w2;
+  const v2Down = document.getElementById('v2Down').checked;
+  const hcOn = document.getElementById('hcOn').checked;
+
+  let pct1 = w1, pct2 = w2, pctErr = 0, verdict = '', cls = 'ok';
+  if (v2Down && hcOn) {
+    pct1 = 100; pct2 = 0; pctErr = 0;
+    verdict = 'Active HealthCheck رصد فشل /health في v2 وأخرجه من الدوران تلقائياً: 100% من الطلبات نجحت عبر v1 بدون أي خطأ للمستخدم!';
+    cls = 'ok';
+  } else if (v2Down && !hcOn) {
+    pct1 = w1; pct2 = 0; pctErr = w2;
+    verdict = `كارثة بدون HealthCheck: استمر Traefik بإرسال ${w2}% من الطلبات للخادم المعطل v2 مما تسبب في ${w2}% أخطاء 502!`;
+    cls = 'err';
+  } else {
+    verdict = `توزيع سليم: ${w1}% من الطلبات تتجه إلى v1 و ${w2}% إلى النسخة الجديدة v2.`;
+    cls = 'ok';
+  }
+  document.getElementById('canaryMeter').innerHTML =
+    (pct1 ? `<div class="meter-v1" style="width:${pct1}%">v1: ${pct1}%</div>` : '') +
+    (pct2 ? `<div class="meter-v2" style="width:${pct2}%">v2: ${pct2}%</div>` : '') +
+    (pctErr ? `<div class="meter-err" style="width:${pctErr}%">502 Err: ${pctErr}%</div>` : '');
+  const v = document.getElementById('canaryVerdict');
+  v.textContent = verdict;
+  v.className = 'sim-verdict ' + cls;
+}
+function fireCanaryBurst() { updateCanarySim(); }
+
+function inspectLog(type, btn) {
+  if (btn) {
+    btn.closest('.sim-controls').querySelectorAll('.sim-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+  }
+  const logs = {
+    ok: {
+      json: '{"ClientHost":"197.45.12.8","RequestHost":"app.example.com","RequestPath":"/orders","DownstreamStatus":200,"OriginStatus":200,"Duration":18400000,"RouterName":"app@docker"}',
+      v: 'حالة مثالية: DownstreamStatus = OriginStatus = 200 وزمن الاستجابة 18.4ms.',
+      c: 'ok'
+    },
+    app500: {
+      json: '{"ClientHost":"197.45.12.8","RequestHost":"app.example.com","RequestPath":"/pay","DownstreamStatus":500,"OriginStatus":500,"Duration":42000000,"ServiceName":"app@docker"}',
+      v: 'المشكلة من التطبيق الخلفي (وليس Traefik) لأن OriginStatus = 500. افحص logs حاوية التطبيق.',
+      c: 'warn'
+    },
+    rate429: {
+      json: '{"ClientHost":"197.45.12.8","RequestHost":"app.example.com","RequestPath":"/login","DownstreamStatus":429,"OriginStatus":0,"Duration":120000,"RouterName":"app@docker"}',
+      v: 'Traefik هو من رفض الطلب (OriginStatus = 0) بسبب Middleware مثل RateLimit أو IPAllowList.',
+      c: 'ok'
+    },
+    timeout504: {
+      json: '{"ClientHost":"197.45.12.8","RequestHost":"app.example.com","RequestPath":"/report","DownstreamStatus":504,"OriginStatus":0,"Duration":30001000000,"ServiceName":"app@docker"}',
+      v: 'انقضت مهلة الاتصال (30 ثانية) دون رد من التطبيق (OriginStatus = 0). راجع الشبكات أو أداء قاعدة البيانات.',
+      c: 'err'
+    }
+  };
+  document.getElementById('logOut').textContent = logs[type].json;
+  const v = document.getElementById('logVerdict');
+  v.textContent = logs[type].v;
+  v.className = 'sim-verdict ' + logs[type].c;
+}
+
+// ---------- Lesson 5 Hardening Simulator ----------
+function runHardeningSim() {
+  const s = ['h-sock','h-ro','h-tls','h-sni','h-priv'].filter(id => document.getElementById(id).checked).length;
+  const v = document.getElementById('hardVerdict');
+  v.textContent = `درجة جاهزية الإنتاج الحالية: ${s} من 5 طبقات حماية مفعّلة. اضغط على أحد أزرار الاختبار بالأعلى لمحاكاة الهجوم.`;
+  v.className = 'sim-verdict ' + (s === 5 ? 'ok' : (s >= 3 ? 'warn' : 'err'));
+}
+
+function testAttack(kind) {
+  const sock = document.getElementById('h-sock').checked;
+  const ro = document.getElementById('h-ro').checked;
+  const tls = document.getElementById('h-tls').checked;
+  const sni = document.getElementById('h-sni').checked;
+  const out = document.getElementById('hardOut');
+  const v = document.getElementById('hardVerdict');
+
+  if (kind === 'escape') {
+    if (sock && ro) {
+      out.textContent = 'POST http://socket-proxy:2375/containers/create -> 403 Forbidden\nTouch /etc/malicious -> Read-only file system';
+      v.textContent = 'تم صد الهجوم بنجاح! منع docker-socket-proxy أوامر POST وحمى read_only نظام الملفات.';
+      v.className = 'sim-verdict ok';
+    } else {
+      out.textContent = 'POST /var/run/docker.sock /containers/create (privileged:true) -> 201 Created\n# المهاجم حصل على Root Shell على السيرفر المضيف!';
+      v.textContent = 'اختراق ناجح! فعّل docker-socket-proxy و read_only فوراً.';
+      v.className = 'sim-verdict err';
+    }
+  } else if (kind === 'downgrade') {
+    if (tls) {
+      out.textContent = 'ClientHello (TLSv1.0, RC4-SHA) -> Alert: Protocol Version (70) — Connection Reset';
+      v.textContent = 'تم صد هجوم Downgrade بنجاح بفضل minVersion: VersionTLS12.';
+      v.className = 'sim-verdict ok';
+    } else {
+      out.textContent = 'ServerHello (TLSv1.0) -> Handshake Accepted with weak cipher!';
+      v.textContent = 'تحذير: السيرفر قبل اتصال TLS قديم ضعيف!';
+      v.className = 'sim-verdict err';
+    }
+  } else if (kind === 'sni') {
+    if (sni) {
+      out.textContent = 'ClientHello (IP only / no SNI) -> Alert: Unrecognized Name (112) — Dropped';
+      v.textContent = 'تم إغلاق الاتصال فوراً ومنع كشف الشهادة الافتراضية بفضل sniStrict: true.';
+      v.className = 'sim-verdict ok';
+    } else {
+      out.textContent = 'ServerHello -> Served TRAEFIK DEFAULT CERT (CN=TRAEFIK DEFAULT CERT)';
+      v.textContent = 'تم كشف هوية Traefik للماسحات العشوائية! فعّل sniStrict: true.';
+      v.className = 'sim-verdict warn';
+    }
+  }
+}
+
+// Init simulators on load
+runDockerL1Sim('ok');
+escapeHash();
+runDockerL2Sim();
+runMwSim();
+runNetSim(false);
+updateCanarySim();
+inspectLog('ok');
+runHardeningSim();
+</script>
+</body>
+</html>

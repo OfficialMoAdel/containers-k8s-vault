@@ -1,0 +1,2189 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>مسار Nginx في Kubernetes (الدرسان 0008 و 0010) — Ingress & Gateway API</title>
+  <!-- Google Fonts: IBM Plex Sans Arabic, Cairo & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=IBM+Plex+Sans+Arabic:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="nginx-shared.css">
+</head>
+<body>
+
+  <!-- Global Sticky Reading Progress Bar -->
+  <div class="read-progress-wrap" aria-hidden="true">
+    <div class="read-progress-bar" id="read-progress"></div>
+  </div>
+
+  <!-- Unified Top Navigation Bar -->
+  <nav class="top-nav" aria-label="التنقل بين الدروس">
+    <div class="top-nav-inner">
+      <div class="nav-brand">مسار Nginx في Kubernetes · (0008 + 0010)</div>
+      <div class="breadcrumbs">
+        <a href="#lesson-0008" class="nav-link">0008 Nginx Ingress</a>
+        <a href="#lesson-0010" class="nav-link">0010 Gateway API</a>
+        <a href="./nginx-core.html" class="nav-link switch-track">→ مسار Nginx الأساسي (0001–0007 + 0009)</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- =========================================================================
+       LESSON 0008
+       ========================================================================= -->
+  <article class="lesson-unit" id="lesson-0008">
+    <div class="lesson-main">
+
+    <!-- =====================================================================
+         1. HEADER & METADATA
+         ===================================================================== -->
+    <header>
+      <div class="lesson-meta">
+        <span class="badge">الدرس 0008 • Kubernetes Networking &amp; Ingress</span>
+        <span class="badge amber">⏱️ 15 دقيقة • تتويج المسار العملي</span>
+      </div>
+      <h1>الدرس 0008: Nginx Ingress Controller في Kubernetes</h1>
+      <p class="subtitle">
+        كيف تتحول كائنات <code>Ingress YAML</code> إلى ملف <code>nginx.conf</code> حقيقي — المسار الداخلي، الـ Annotations، الـ Canary، وتشخيص أعطال الإنتاج.
+      </p>
+      <div class="callout">
+        <span class="callout-title">🎯 الهدف العملي من هذا الدرس</span>
+        ربط كل ما تعلمته في الدروس <strong>0001–0007</strong> (<code>server_name</code>، <code>location</code>، <code>proxy_pass</code>، <code>TLS</code>، <code>client_max_body_size</code>، <code>limit_req</code>، و <code>nginx -T</code>) ببيئة <strong>Kubernetes</strong> وفهم المعمارية الداخلية لـ Nginx Ingress Controller للعمل والإنترفيو.
+      </div>
+    </header>
+
+    <!-- =====================================================================
+         2. SECTION 0: SPACED RETRIEVAL WARM-UP
+         ===================================================================== -->
+    <section id="l08-sec-warmup">
+      <h2>0. استرجاع سريع (Spaced Retrieval من الدرسين 0006 و 0007)</h2>
+
+      <div class="card">
+        <div><strong>س1 (من الدرس 0007):</strong> وجدت في السجلات أن <code>$request_time = 4.200</code> بينما <code>$upstream_response_time = 0.015</code>. أين تكمن المشكلة الحقيقية؟</div>
+        <div class="quiz-options" id="l08-warm-1">
+          <button type="button" class="quiz-opt" onclick="L0008.checkWarmup(1, 0, this)">بطء اتصال العميل أو الشبكة</button>
+          <button type="button" class="quiz-opt" onclick="L0008.checkWarmup(1, 1, this)">بطء استعلام قاعدة البيانات الخلفية</button>
+          <button type="button" class="quiz-opt" onclick="L0008.checkWarmup(1, 2, this)">توقف خادم التطبيق عن العمل</button>
+          <button type="button" class="quiz-opt" onclick="L0008.checkWarmup(1, 3, this)">امتلاء مساحة القرص بسجلات الموقع</button>
+        </div>
+        <div id="l08-warm-fb-1" class="feedback"></div>
+      </div>
+
+      <div class="card">
+        <div><strong>س2 (من الدرس 0006):</strong> عند تفعيل <code>limit_req</code> خلف Cloudflare بدون إعداد <code>set_real_ip_from</code>، ما النتيجة الإنتاجية؟</div>
+        <div class="quiz-options" id="l08-warm-2">
+          <button type="button" class="quiz-opt" onclick="L0008.checkWarmup(2, 0, this)">حظر جميع الزوار بتوحيد العنوان</button>
+          <button type="button" class="quiz-opt" onclick="L0008.checkWarmup(2, 1, this)">تسريع استجابة الموقع لكل الزوار</button>
+          <button type="button" class="quiz-opt" onclick="L0008.checkWarmup(2, 2, this)">تعطيل شهادة التشفير على المنفذ</button>
+          <button type="button" class="quiz-opt" onclick="L0008.checkWarmup(2, 3, this)">إيقاف خدمة الضغط في الخادم</button>
+        </div>
+        <div id="l08-warm-fb-2" class="feedback"></div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         3. SECTION 1: WHICH NGINX INGRESS?
+         ===================================================================== -->
+    <section id="l08-sec-which">
+      <h2>1. الفخ الأول في الإنترفيو والإنتاج — أي Nginx Ingress تقصد؟</h2>
+      <p>
+        قبل كتابة أول سطر YAML، يجب أن تميّز بين <strong>3 منظومات مختلفة</strong> تحمل اسم Nginx في Kubernetes؛ الخلط بينها في الـ Annotations هو أشهر خطأ في الإنتاج:
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:24%;">المنظومة</th>
+              <th style="width:26%;">بادئة الـ Annotations / API</th>
+              <th style="width:50%;">المعمارية والوضع الحالي في الإنتاج</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>1. Community <code>kubernetes/ingress-nginx</code></strong></td>
+              <td><code>nginx.ingress.kubernetes.io/*</code></td>
+              <td>مملوك لـ Kubernetes SIG Network؛ يستخدم <strong>OpenResty/Lua</strong> لتحديث الـ Endpoints ديناميكياً بدون Reload. تاريخياً هو الأكثر انتشاراً عالمياً.</td>
+            </tr>
+            <tr>
+              <td><strong>2. F5 Official <code>nginxinc/kubernetes-ingress</code></strong></td>
+              <td><code>nginx.org/*</code> + CRDs (<code>VirtualServer</code>, <code>VirtualServerRoute</code>)</td>
+              <td>مدعوم رسمياً من شركة F5/NGINX (نسخة OSS ونسخة NGINX Plus). لا يعتمد على OpenResty ويستخدم CRDs قوية بدلاً من كثرة الـ Annotations.</td>
+            </tr>
+            <tr>
+              <td><strong>3. Kubernetes Gateway API (<code>NGINX Gateway Fabric</code>)</strong></td>
+              <td><code>GatewayClass</code>, <code>Gateway</code>, <code>HTTPRoute</code></td>
+              <td><strong>التحوّل الحديث والمستقبلي:</strong> واجهة <code>Ingress</code> أصبحت مجمّدة (Frozen) في Kubernetes، بينما <strong>Gateway API</strong> هو الخليفة القياسي الذي يفصل مسؤوليات فريق البنية (Infra Ops) عن المطورين (App Devs).</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p style="font-size:0.93rem; color:var(--text-muted);">
+        يركّز هذا الدرس على صياغة <strong>Community <code>ingress-nginx</code></strong> الأكثر انتشاراً، بينما تنطبق المبادئ المعمارية نفسها على F5 و Gateway API.
+      </p>
+    </section>
+
+    <!-- =====================================================================
+         4. SECTION 2: INTERNAL ARCHITECTURE
+         ===================================================================== -->
+    <section id="l08-sec-arch">
+      <h2>2. المعمارية الداخلية — ماذا يحدث تحت الغطاء؟</h2>
+      <p>
+        خادم <strong>Nginx Ingress Controller</strong> هو ببساطة <strong>Pod</strong> يعمل بداخله عنصران متكاملان: حلقة تحكم مكتوبة بلغة <strong>Go</strong> تراقب <code>kube-apiserver</code> لحظياً، وعملية <strong>Nginx</strong> (Master + Workers) تستقبل حركة المرور الحقيقية:
+      </p>
+
+      <!-- Architectural Flow SVG -->
+      <div class="diagram-box">
+        <svg viewBox="0 0 840 215" width="100%" style="max-width:820px; height:auto;" role="img" aria-label="Nginx Ingress Controller Internal Architecture">
+          <defs>
+            <marker id="l08-arr-t" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#0F766E"/>
+            </marker>
+            <marker id="l08-arr-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#B45309"/>
+            </marker>
+          </defs>
+
+          <!-- Client -->
+          <rect x="8" y="70" width="118" height="70" rx="9" fill="#FAF9F6" stroke="#1F2933" stroke-width="2"/>
+          <text x="67" y="100" text-anchor="middle" font-family="IBM Plex Sans Arabic, sans-serif" font-size="13" font-weight="700" fill="#1F2933">Client</text>
+          <text x="67" y="122" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#0F766E">HTTPS :443</text>
+
+          <!-- Arrow Client -> LB -->
+          <line x1="126" y1="105" x2="165" y2="105" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arr-t)"/>
+
+          <!-- Cloud LB / NodePort -->
+          <rect x="170" y="70" width="128" height="70" rx="9" fill="#F2F0EA" stroke="#0F766E" stroke-width="2"/>
+          <text x="234" y="99" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#1F2933">Cloud LB /</text>
+          <text x="234" y="119" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#1F2933">NodePort</text>
+
+          <!-- Arrow LB -> Controller Pod -->
+          <line x1="298" y1="105" x2="342" y2="105" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arr-t)"/>
+
+          <!-- Controller Pod Outer Box -->
+          <rect x="348" y="14" width="278" height="186" rx="12" fill="#EFF6F6" stroke="#0F766E" stroke-width="2.4"/>
+          <text x="487" y="36" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#0F766E">Nginx Ingress Controller Pod</text>
+
+          <!-- Go Controller Loop -->
+          <rect x="364" y="48" width="246" height="58" rx="7" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+          <text x="487" y="70" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#B45309">Go Controller Loop</text>
+          <text x="487" y="90" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#52606D">Watches: Ingress, EndpointSlice, Secret</text>
+
+          <!-- Arrow Go -> Nginx -->
+          <line x1="487" y1="106" x2="487" y2="124" stroke="#B45309" stroke-width="1.8" marker-end="url(#arr-a)"/>
+
+          <!-- Nginx Master & Workers -->
+          <rect x="364" y="128" width="246" height="58" rx="7" fill="#0F172A" stroke="#1E293B" stroke-width="1.6"/>
+          <text x="487" y="150" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#38BDF8">Nginx Master &amp; Workers</text>
+          <text x="487" y="170" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.8" fill="#4ADE80">/etc/nginx/nginx.conf + Lua</text>
+
+          <!-- Direct Arrows to Pod IPs -->
+          <line x1="626" y1="145" x2="686" y2="75" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arr-t)"/>
+          <line x1="626" y1="162" x2="686" y2="155" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arr-t)"/>
+
+          <!-- Direct Pod IPs -->
+          <rect x="692" y="42" width="138" height="58" rx="8" fill="#F0FDF4" stroke="#15803D" stroke-width="2"/>
+          <text x="761" y="66" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#15803D">App Pod #1</text>
+          <text x="761" y="86" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#1F2933">10.244.1.14:8080</text>
+
+          <rect x="692" y="122" width="138" height="58" rx="8" fill="#F0FDF4" stroke="#15803D" stroke-width="2"/>
+          <text x="761" y="146" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#15803D">App Pod #2</text>
+          <text x="761" y="166" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#1F2933">10.244.2.29:8080</text>
+
+          <!-- Bypass Note -->
+          <text x="761" y="202" text-anchor="middle" font-family="IBM Plex Sans Arabic, sans-serif" font-size="10.5" font-weight="700" fill="#B45309">يتجاوز kube-proxy / ClusterIP!</text>
+        </svg>
+      </div>
+
+      <div class="callout amber">
+        <span class="callout-title">🏆 السر الذهبي في الإنترفيو: لماذا يتجاوز Nginx Ingress عنوان <code>ClusterIP</code>؟</span>
+        <ul style="margin:0.35rem 0 0; padding-right:1.25rem;">
+          <li><strong>التوجيه المباشر لعناوين الـ Pods:</strong> يقرأ الـ Controller كائن <code>Service</code> فقط ليعرف الـ <code>EndpointSlice</code> المرتبط به، ثم يرسل الطلبات <strong>مباشرة إلى Pod IPs</strong> (مثل <code>10.244.1.14:8080</code>) متجاوزاً <code>kube-proxy</code> و <code>ClusterIP</code>! هذا يمنحك موازنة أحمال ذكية على الطبقة السابعة (مثل <strong>EWMA</strong>)، وجلسات ثابتة (Sticky Sessions)، ويتفادى عبء الـ Double NAT وجداول <code>conntrack</code>.</li>
+          <li><strong>تحديث بدون Reload:</strong> عند توسّع أو تقلّص الـ Pods (Scaling / Rolling Update)، يُحدّث الـ Controller قائمة الـ Upstreams ديناميكياً في الذاكرة عبر <strong>Lua</strong> دون تنفيذ <code>nginx -s reload</code> ودون إسقاط اتصالات طويلة مثل WebSockets!</li>
+          <li><strong>متى يحدث Reload كامل؟</strong> فقط عند تغيير هيكل <code>Ingress</code> (إضافة Host/Path جديد) أو تعديل <code>ConfigMap</code> أو تغيير بنية شهادات <code>TLS</code>.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         5. SECTION 3: TRANSLATION MAP (YAML <-> nginx.conf)
+         ===================================================================== -->
+    <section id="l08-sec-map">
+      <h2>3. خريطة الترجمة — من <code>Ingress YAML</code> إلى <code>nginx.conf</code></h2>
+      <p>
+        كل ما تعلمته في الدروس السبعة الماضية لم يتغيّر؛ كل ما تغيّر هو أنك تكتب الإعدادات كـ YAML ليترجمها الـ Controller تلقائياً:
+      </p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:45%;">توجيه Nginx التقليدي (الدروس 0001–0007)</th>
+              <th style="width:55%;">المقابل في Kubernetes <code>ingress-nginx</code></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>server_name app.example.com;</code></td>
+              <td><code>spec.rules[].host</code></td>
+            </tr>
+            <tr>
+              <td><code>location /api/ { ... }</code></td>
+              <td><code>spec.rules[].http.paths[]</code> (<code>path</code> + <code>pathType: Prefix | Exact</code>)</td>
+            </tr>
+            <tr>
+              <td><code>ssl_certificate</code> / <code>ssl_certificate_key</code></td>
+              <td><code>spec.tls[].secretName</code> (من نوع <code>kubernetes.io/tls</code> ويديره <code>cert-manager</code>)</td>
+            </tr>
+            <tr>
+              <td><code>client_max_body_size 50m;</code></td>
+              <td><code>nginx.ingress.kubernetes.io/proxy-body-size: "50m"</code></td>
+            </tr>
+            <tr>
+              <td><code>limit_req zone=... rate=10r/s;</code></td>
+              <td><code>nginx.ingress.kubernetes.io/limit-rps: "10"</code></td>
+            </tr>
+            <tr>
+              <td><code>rewrite</code> / الشرطة المائلة في <code>proxy_pass</code></td>
+              <td><code>nginx.ingress.kubernetes.io/rewrite-target: /$2</code> + <code>use-regex: "true"</code></td>
+            </tr>
+            <tr>
+              <td>إعدادات <code>http {}</code> العامة (<code>worker-processes</code>, <code>log-format-upstream</code>)</td>
+              <td>كائن <code>ConfigMap</code> الخاص بالـ Controller (<code>ingress-nginx-controller</code>)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout amber">
+        <span class="callout-title">⚠️ فخ <code>pathType</code> الدقيق في Kubernetes</span>
+        <ul style="margin:0.35rem 0 0; padding-right:1.25rem;">
+          <li><strong><code>Prefix</code>:</strong> يقارن بالمقاطع المفصولة بـ <code>/</code>! المسار <code>/api</code> يطابق <code>/api</code> و <code>/api/users</code>، لكنه <strong>لا يطابق</strong> <code>/apiv2</code>.</li>
+          <li><strong><code>Exact</code>:</strong> يطابق المسار حرفياً فقط (<code>/api</code> فقط، ولا يطابق <code>/api/</code> أو <code>/api/users</code>).</li>
+          <li><strong><code>ImplementationSpecific</code>:</strong> مطلوب عند استخدام مجموعات الالتقاط (Regex Capture Groups) مثل <code>/app(/|$)(.*)</code> مع <code>rewrite-target: /$2</code>.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         6. SECTION 4: INTERACTIVE SIMULATOR A (YAML-to-Nginx Compiler)
+         ===================================================================== -->
+    <section id="l08-sec-sim-a">
+      <h2>4. المحاكي التفاعلي أ — مترجم YAML إلى <code>nginx.conf</code> ومشخّص الأعطال</h2>
+      <p>
+        اختر أي سيناريو من الـ 6 سيناريوهات الإنتاجية لمشاهدة ملف <code>Ingress YAML</code>، وما يولّده الـ Controller فعلياً في <code>/etc/nginx/nginx.conf</code>، ونتيجة التشخيص الفورية:
+      </p>
+
+      <div class="card">
+        <div class="preset-grid" id="l08-sima-presets">
+          <button type="button" class="scen-btn active" onclick="L0008.loadSimA(0, this)">1. إعداد إنتاجي سليم (TLS + Proxy)</button>
+          <button type="button" class="scen-btn" onclick="L0008.loadSimA(1, this)">2. فخ غياب <code>ingressClassName</code></button>
+          <button type="button" class="scen-btn" onclick="L0008.loadSimA(2, this)">3. فخ <code>rewrite-target</code> (Backend 404)</button>
+          <button type="button" class="scen-btn" onclick="L0008.loadSimA(3, this)">4. فخ رفع الملفات الكبيرة (413)</button>
+          <button type="button" class="scen-btn" onclick="L0008.loadSimA(4, this)">5. فخ منفذ الخدمة / Endpoints (503)</button>
+          <button type="button" class="scen-btn" onclick="L0008.loadSimA(5, this)">6. Canary Deployment (20% + Header)</button>
+        </div>
+
+        <div class="verdict-bar v-ok" id="l08-sima-verdict">HTTP/2 200 OK</div>
+
+        <div class="dual-code">
+          <div class="code-wrapper" style="margin:0;">
+            <div class="code-header">
+              <span>Panel 1: Kubernetes Ingress YAML</span>
+              <button type="button" class="copy-btn" onclick="L0008.copyCode('sima-yaml', this)">نسخ</button>
+            </div>
+            <pre id="l08-sima-yaml" dir="ltr" style="text-align: left;"></pre>
+          </div>
+
+          <div class="code-wrapper" style="margin:0;">
+            <div class="code-header">
+              <span>Panel 2: Generated /etc/nginx/nginx.conf &amp; K8s Status</span>
+            </div>
+            <pre id="l08-sima-nginx" dir="ltr" style="text-align: left;"></pre>
+          </div>
+        </div>
+
+        <div class="callout" id="l08-sima-diag" style="margin:1rem 0 0;"></div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         7. SECTION 5: INTERACTIVE SIMULATOR B (Path & Canary Traffic)
+         ===================================================================== -->
+    <section id="l08-sec-sim-b">
+      <h2>5. المحاكي التفاعلي ب — مختبر توجيه المسارات والـ Canary</h2>
+      <div class="card">
+        <div class="sim-two">
+          <!-- Left: Path Matcher & Rewrite Tester -->
+          <div class="sim-subcard">
+            <h3 style="margin-top:0; color:var(--accent-teal);">1. مختبر المسارات و <code>rewrite-target</code></h3>
+            <div class="quick-pills">
+              <button type="button" class="q-pill" onclick="L0008.setTestPath('/api')">/api</button>
+              <button type="button" class="q-pill" onclick="L0008.setTestPath('/api/v1/orders')">/api/v1/orders</button>
+              <button type="button" class="q-pill" onclick="L0008.setTestPath('/apiv2/orders')">/apiv2/orders</button>
+              <button type="button" class="q-pill" onclick="L0008.setTestPath('/app/profile')">/app/profile</button>
+            </div>
+
+            <div class="field-row">
+              <label for="l08-pm-uri">مسار الطلب (Request URI)</label>
+              <input type="text" id="l08-pm-uri" value="/api/v1/orders" oninput="L0008.updatePathSim()">
+            </div>
+
+            <div class="field-row">
+              <label for="l08-pm-type">نوع المطابقة (<code>pathType</code> للقاعدة <code>/api</code>)</label>
+              <select id="l08-pm-type" onchange="L0008.updatePathSim()">
+                <option value="Prefix">Prefix (مطابقة مقطعية)</option>
+                <option value="Exact">Exact (مطابقة حرفية)</option>
+              </select>
+            </div>
+
+            <div class="field-row">
+              <label for="l08-pm-rewrite">خيار <code>rewrite-target</code></label>
+              <select id="l08-pm-rewrite" onchange="L0008.updatePathSim()">
+                <option value="off">Off (تمرير المسار كما هو)</option>
+                <option value="on">On: /$2 (حذف البادئة /api أو /app)</option>
+              </select>
+            </div>
+
+            <div class="callout" id="l08-pm-result" style="margin:0.85rem 0 0;"></div>
+          </div>
+
+          <!-- Right: Canary Traffic Runner -->
+          <div class="sim-subcard">
+            <h3 style="margin-top:0; color:var(--accent-teal);">2. مختبر توزيع الـ Canary (20 طلباً)</h3>
+            <div class="field-row">
+              <label for="l08-can-weight">نسبة <code>canary-weight</code>: <strong id="l08-can-w-lbl">20%</strong></label>
+              <input type="range" id="l08-can-weight" min="0" max="100" step="5" value="20" style="width:100%; accent-color:var(--accent-teal);" oninput="document.getElementById('l08-can-w-lbl').innerText=this.value+'%';">
+            </div>
+
+            <label style="display:flex; align-items:center; gap:0.55rem; font-size:0.88rem; font-weight:600; margin-bottom:0.85rem; cursor:pointer;">
+              <input type="checkbox" id="l08-can-header" style="width:17px; height:17px; accent-color:var(--accent-teal);">
+              <span>إرسال ترويسة <code>X-Canary: always</code> مع الطلبات</span>
+            </label>
+
+            <button type="button" class="btn btn-teal" style="width:100%;" onclick="L0008.runCanaryBurst()">⚡ أرسل 20 طلباً تجريبياً</button>
+
+            <div class="canary-bar-wrap">
+              <div class="canary-row">
+                <div class="canary-head"><span>v1 (Stable)</span><strong id="l08-can-v1-txt">16 / 20 (80%)</strong></div>
+                <div class="canary-track"><div class="canary-fill" id="l08-can-v1-bar" style="width:80%; background:var(--accent-teal);"></div></div>
+              </div>
+              <div class="canary-row">
+                <div class="canary-head"><span>v2 (Canary)</span><strong id="l08-can-v2-txt">4 / 20 (20%)</strong></div>
+                <div class="canary-track"><div class="canary-fill" id="l08-can-v2-bar" style="width:20%; background:var(--accent-amber);"></div></div>
+              </div>
+            </div>
+
+            <div style="font-size:0.84rem; color:var(--text-muted); background:var(--bg-card); padding:0.65rem 0.8rem; border-radius:6px; border:1px solid var(--border-slate);">
+              <strong>أولوية قواعد Canary في <code>ingress-nginx</code>:</strong><br>
+              <code>canary-by-header</code> &gt; <code>canary-by-cookie</code> &gt; <code>canary-weight</code>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         8. SECTION 6: HANDS-ON LAB (Kind/Minikube vs VPS/k3s)
+         ===================================================================== -->
+    <section id="l08-sec-lab">
+      <h2>6. المعمل العملي السريع (10 دقائق)</h2>
+      <div class="card">
+        <div class="tab-bar">
+          <button type="button" class="tab-btn active" id="l08-tab-local" onclick="L0008.switchLab('local')">💻 Local Cluster (Kind / Minikube)</button>
+          <button type="button" class="tab-btn" id="l08-tab-k3s" onclick="L0008.switchLab('k3s')">🖥️ VPS / k3s Cluster + cert-manager</button>
+        </div>
+
+        <!-- TAB 1: Local Cluster -->
+        <div id="l08-panel-local">
+          <p style="font-size:0.93rem;"><strong>1. تثبيت <code>ingress-nginx</code> عبر Helm ونشر تطبيق اختبار <code>whoami</code>:</strong></p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>bash (Helm Install + Test App)</span><button type="button" class="copy-btn" onclick="L0008.copyCode('loc-c1', this)">نسخ</button></div>
+            <pre id="l08-loc-c1" dir="ltr" style="text-align: left;"><code>helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
+helm repo update
+helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+  --namespace ingress-nginx --create-namespace
+
+kubectl create deployment whoami --image=traefik/whoami --port=80
+kubectl expose deployment whoami --port=80 --target-port=80</code></pre>
+          </div>
+
+          <p style="font-size:0.93rem;"><strong>2. تطبيق كائن <code>Ingress</code> واختباره بـ <code>curl</code> ثم فحص <code>nginx.conf</code> الحقيقي داخل الـ Pod:</strong></p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>bash (Apply Ingress + Inspect Generated nginx.conf)</span><button type="button" class="copy-btn" onclick="L0008.copyCode('loc-c2', this)">نسخ</button></div>
+            <pre id="l08-loc-c2" dir="ltr" style="text-align: left;"><code>kubectl apply -f - &lt;&lt;'EOF'
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: whoami-ingress
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: app.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: whoami
+                port:
+                  number: 80
+EOF
+
+curl -i -H "Host: app.local" http://127.0.0.1/
+
+<span class="c-com"># شاهد ملف nginx.conf الحقيقي المولّد داخل Controller Pod:</span>
+kubectl exec -n ingress-nginx deploy/ingress-nginx-controller -- \
+  cat /etc/nginx/nginx.conf | grep -A 25 "app.local"</code></pre>
+          </div>
+        </div>
+
+        <!-- TAB 2: VPS / k3s -->
+        <div id="l08-panel-k3s" style="display:none;">
+          <div class="callout amber" style="margin-top:0;">
+            <span class="callout-title">⚠️ ملاحظة k3s الحرجة في الإنتاج</span>
+            يأتي <strong>k3s</strong> مدمجاً معه <strong>Traefik</strong> على المنفذين <code>80</code> و <code>443</code> افتراضياً! يجب تعطيله عند تثبيت k3s عبر <code>--disable=traefik</code> لكي يتمكن <code>ingress-nginx</code> من حجز المنافذ بسلام دون تعارض.
+          </div>
+
+          <p style="font-size:0.93rem;"><strong>1. تثبيت k3s بدون Traefik ثم تثبيت <code>ingress-nginx</code> و <code>cert-manager</code>:</strong></p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>bash (k3s + ingress-nginx + cert-manager)</span><button type="button" class="copy-btn" onclick="L0008.copyCode('k3s-c1', this)">نسخ</button></div>
+            <pre id="l08-k3s-c1" dir="ltr" style="text-align: left;"><code>curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable=traefik" sh -
+
+helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx \
+  --namespace ingress-nginx --create-namespace \
+  --set controller.service.type=LoadBalancer
+
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/latest/download/cert-manager.yaml</code></pre>
+          </div>
+
+          <p style="font-size:0.93rem;"><strong>2. إنشاء <code>ClusterIssuer</code> لـ Let's Encrypt والتحقق من إصدار الشهادة والـ Secret:</strong></p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>cluster-issuer.yaml &amp; Verification</span><button type="button" class="copy-btn" onclick="L0008.copyCode('k3s-c2', this)">نسخ</button></div>
+            <pre id="l08-k3s-c2" dir="ltr" style="text-align: left;"><code>kubectl apply -f - &lt;&lt;'EOF'
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    email: admin@example.com
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-prod-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: nginx
+EOF
+
+kubectl get certificate,secret -A</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         9. SECTION 7: QUICK REFERENCE & SECURITY WARNING
+         ===================================================================== -->
+    <section id="l08-sec-cheatsheet">
+      <h2>7. ورقة المراجعة السريعة ودليل تشخيص الأعطال</h2>
+
+      <div class="code-wrapper">
+        <div class="code-header">
+          <span>Kubernetes Ingress Troubleshooting Playbook</span>
+          <button type="button" class="copy-btn" onclick="L0008.copyCode('cs-cmd', this)">نسخ</button>
+        </div>
+        <pre id="l08-cs-cmd" dir="ltr" style="text-align: left;"><code><span class="c-com"># 1. التحقق من وجود ADDRESS وتطابق CLASS</span>
+kubectl get ingress,ingressclass -A
+
+<span class="c-com"># 2. فحص أحداث الـ Ingress وتطابق المنافذ والـ Backends</span>
+kubectl describe ingress &lt;ingress-name&gt;
+
+<span class="c-com"># 3. التأكد من أن الـ Service يملك Pod IPs جاهزة (Endpoints غير فارغة)</span>
+kubectl get endpointslices -l kubernetes.io/service-name=&lt;svc-name&gt;
+
+<span class="c-com"># 4. قراءة سجلات الـ Controller (أخطاء YAML / 503 / TLS)</span>
+kubectl logs -n ingress-nginx -l app.kubernetes.io/component=controller --tail=100
+
+<span class="c-com"># 5. طباعة كامل nginx.conf المولّد داخل الـ Pod</span>
+kubectl exec -n ingress-nginx deploy/ingress-nginx-controller -- nginx -T</code></pre>
+      </div>
+
+      <div class="callout crimson">
+        <span class="callout-title">🔒 تحذير أمني إنتاجي: لماذا نُعطّل Snippet Annotations؟</span>
+        تسمح التعليقات التوضيحية مثل <code>server-snippet</code> و <code>configuration-snippet</code> بحقن أوامر Nginx عشوائية مباشرة في <code>nginx.conf</code>. في الكلاسترات متعددة المستأجرين (Multi-Tenant)، يُعد ذلك ثغرة خطيرة لتصعيد الصلاحيات (Privilege Escalation / CVEs) وقد يمكّن مطوّراً من سرقة أسرار TLS لـ Namespaces أخرى! لذلك يُنصح في الإنتاج بتعطيلها في الـ ConfigMap عبر <code>allow-snippet-annotations: "false"</code>.
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         10. SECTION 8: RETRIEVAL & DIAGNOSTIC QUIZ (6 Scenarios, 5 Words/Opt)
+         ===================================================================== -->
+    <section id="l08-sec-quiz">
+      <h2>8. اختبار الاسترجاع والتشخيص (6 أسئلة إنتاجية)</h2>
+      <div class="score-bar">
+        <strong id="l08-quiz-score" style="color:var(--accent-teal);">النتيجة: 0 / 6</strong>
+        <button type="button" class="btn" onclick="L0008.resetQuiz()">🔄 إعادة الاختبار</button>
+      </div>
+      <div id="l08-quiz-root"></div>
+    </section>
+
+    <!-- =====================================================================
+         11. SECTION 9: TRUSTED SOURCES, COMMUNITY & FOLLOW-UP
+         ===================================================================== -->
+    <section id="l08-sec-sources">
+      <h2>9. المصادر الموثوقة ومجتمع الخبرة</h2>
+      <ul>
+        <li><a href="https://kubernetes.io/docs/concepts/services-networking/ingress/" target="_blank" rel="noopener noreferrer">Kubernetes Official Documentation — Ingress</a></li>
+        <li><a href="https://kubernetes.github.io/ingress-nginx/" target="_blank" rel="noopener noreferrer">Ingress-NGINX Controller Official Docs — Annotations &amp; Architecture</a></li>
+        <li><a href="https://gateway-api.sigs.k8s.io/" target="_blank" rel="noopener noreferrer">Kubernetes Gateway API Official Docs</a></li>
+        <li><a href="https://cert-manager.io/docs/" target="_blank" rel="noopener noreferrer">cert-manager Official Documentation</a></li>
+      </ul>
+
+      <div class="callout">
+        <span class="callout-title">🌐 مجتمع الممارسة (Community Wisdom)</span>
+        لمتابعة أحدث التحديثات والانتقال إلى Gateway API أو طرح حالات إنتاجية معقدة، انضم لقنوات <code>#ingress-nginx</code> و <code>#sig-network</code> على <strong>Kubernetes Slack</strong>، ومجتمع <a href="https://www.reddit.com/r/kubernetes/" target="_blank" rel="noopener noreferrer">r/kubernetes</a>، واختبر دائماً إعداداتك على كلاستر محلي (<code>kind</code> أو <code>k3s</code>) قبل النشر.
+      </div>
+
+      <aside class="teacher-callout">
+        <strong style="display:block; color:var(--accent-teal); margin-bottom:0.35rem; font-size:1.04rem;">💬 متابعة المعلم</strong>
+        <p style="margin-bottom:0;">
+          لديك سؤال لم يتضح أو تريد تجربة سيناريو مخصص (مثل ربط WebSockets أو gRPC أو مقارنة عملية بين Nginx Ingress و Traefik / Gateway API)؟ اسألني مباشرة في المحادثة قبل الانتقال للخطوة التالية.
+        </p>
+      </aside>
+    </section>
+  
+    </div>
+  </article>
+  <!-- =========================================================================
+       LESSON 0010
+       ========================================================================= -->
+  <article class="lesson-unit" id="lesson-0010">
+    <div class="lesson-main">
+
+    <!-- =====================================================================
+         1. HEADER & LEARNING OBJECTIVES
+         ===================================================================== -->
+    <header>
+      <div class="lesson-meta">
+        <span class="badge">⏱️ الوقت المتوقع: 15 دقيقة</span>
+        <span class="badge navy">المستوى: متقدم (DevOps / K8s)</span>
+        <span class="badge">البيئة: Kind / Minikube / k3s</span>
+      </div>
+      <h1>الدرس 0010: NGINX Gateway Fabric و Kubernetes Gateway API</h1>
+      <p class="subtitle">
+        الانتقال من فوضى الـ Annotations في <code>Ingress</code> إلى معيار التوجيه الحديث وفصل الصلاحيات في الإنتاج.
+      </p>
+      <div class="callout">
+        <span class="callout-title">🎯 الهدف الملموس للدرس</span>
+        بنهاية هذا الدرس ستفهم نموذج الأدوار الثلاثة (<code>GatewayClass</code> / <code>Gateway</code> / <code>HTTPRoute</code>)، وستتمكن من ترجمة إعدادات <code>Ingress</code> القديمة إلى <strong>Gateway API</strong>، وتشخيص أشهر أخطاء الإنتاج مثل <code>ReferenceGrant</code> و <code>allowedRoutes</code>.
+      </div>
+    </header>
+
+    <!-- =====================================================================
+         2. SECTION 1: SPACED RETRIEVAL WARM-UP (Lesson 0009)
+         ===================================================================== -->
+    <section id="l10-sec-warmup">
+      <h2>1. مراجعة سريعة متباعدة (Spaced Retrieval من الدرس 0009)</h2>
+
+      <div class="card">
+        <div><strong>س1:</strong> عند تمرير WebSockets خلف NGINX، ما السبب الرئيسي لانقطاع الاتصال الصامت بعد 60 ثانية بالضبط رغم نجاح الـ Handshake؟</div>
+        <div class="quiz-options" id="l10-warm-1">
+          <button type="button" class="quiz-opt" onclick="L0010.checkWarmup(1, 0, this)">القيمة الافتراضية لتوجيه proxy_read_timeout تساوي ستين ثانية</button>
+          <button type="button" class="quiz-opt" onclick="L0010.checkWarmup(1, 1, this)">انتهاء صلاحية شهادة التشفير الرقمية كل ستين ثانية</button>
+          <button type="button" class="quiz-opt" onclick="L0010.checkWarmup(1, 2, this)">توقف خادم التطبيق الخلفي تلقائياً كل ستين ثانية</button>
+          <button type="button" class="quiz-opt" onclick="L0010.checkWarmup(1, 3, this)">امتلاء ذاكرة التخزين المؤقت تماماً كل ستين ثانية</button>
+        </div>
+        <div id="l10-warm-fb-1" class="feedback"></div>
+      </div>
+
+      <div class="card">
+        <div><strong>س2:</strong> لماذا يفشل موازن الأحمال في الطبقة الرابعة (Kubernetes <code>ClusterIP</code> Service) في توزيع طلبات gRPC بالتساوي على الـ Pods؟</div>
+        <div class="quiz-options" id="l10-warm-2">
+          <button type="button" class="quiz-opt" onclick="L0010.checkWarmup(2, 0, this)">لأن HTTP/2 يجمع كل الطلبات داخل اتصال TCP واحد طويل</button>
+          <button type="button" class="quiz-opt" onclick="L0010.checkWarmup(2, 1, this)">لأن gRPC يرفض العمل نهائياً داخل شبكات Kubernetes الداخلية</button>
+          <button type="button" class="quiz-opt" onclick="L0010.checkWarmup(2, 2, this)">لأن Kubernetes يمنع إنشاء أكثر من نسخة واحدة للخدمة</button>
+          <button type="button" class="quiz-opt" onclick="L0010.checkWarmup(2, 3, this)">لأن Protobuf يحتاج ملفات نصية غير مدعومة في الكلاستر</button>
+        </div>
+        <div id="l10-warm-fb-2" class="feedback"></div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         3. SECTION 2: WHY GATEWAY API & HOW NGINX GATEWAY FABRIC WORKS
+         ===================================================================== -->
+    <section id="l10-sec-why">
+      <h2>2. لماذا Gateway API؟ وكيف يعمل NGINX Gateway Fabric؟</h2>
+      <p>
+        خدم كائن <code>Ingress</code> التقليدي مجتمع Kubernetes لسنوات، لكنه وصل إلى سقفه المعماري لثلاثة أسباب جوهرية:
+      </p>
+      <ul>
+        <li><strong>انفجار الـ Annotations غير القياسية:</strong> كل مزود (NGINX، Traefik، HAProxy، AWS) اخترع عشرات الـ Annotations الخاصة به لميزات أساسية مثل Canary أو Rewrite أو Header Routing، مما جعل ملفات YAML غير قابلة للنقل.</li>
+        <li><strong>خلط الصلاحيات في كائن واحد:</strong> كان ملف <code>Ingress</code> الواحد يجمع بين صلاحيات مشغّل الكلاستر (المنافذ وشهادات TLS) وصلاحيات مطوّر التطبيق (المسارات والخدمات).</li>
+        <li><strong>ضعف دعم البروتوكولات الحديثة:</strong> لم يدعم <code>Ingress</code> أصلاً توجيه <strong>gRPC</strong> أو <strong>TCP/TLS Passthrough</strong> بشكل معياري موحّد.</li>
+      </ul>
+
+      <!-- Inline SVG Architectural Diagram -->
+      <div class="diagram-box">
+        <svg viewBox="0 0 840 275" width="100%" style="max-width:820px; height:auto;" role="img" aria-label="Gateway API Role-Oriented Architecture with NGINX Gateway Fabric">
+          <defs>
+            <marker id="l10-arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#047857"/>
+            </marker>
+            <marker id="l10-arr-am" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#b45309"/>
+            </marker>
+          </defs>
+
+          <!-- Layer 1: Infrastructure Provider -->
+          <rect x="20" y="12" width="240" height="66" rx="9" fill="#f3f2ed" stroke="#0f172a" stroke-width="2"/>
+          <text x="140" y="34" text-anchor="middle" font-family="IBM Plex Sans Arabic, sans-serif" font-size="11.5" font-weight="700" fill="#4b5563">1. مزود البنية التحتية (Infra Provider)</text>
+          <text x="140" y="55" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12.5" font-weight="700" fill="#0f172a">GatewayClass (name: nginx)</text>
+
+          <!-- Arrow L1 -> L2 -->
+          <line x1="260" y1="45" x2="300" y2="45" stroke="#047857" stroke-width="2" marker-end="url(#arr-em)"/>
+
+          <!-- Layer 2: Cluster Operator -->
+          <rect x="306" y="12" width="245" height="66" rx="9" fill="#eef2ff" stroke="#1e3a8a" stroke-width="2"/>
+          <text x="428" y="33" text-anchor="middle" font-family="IBM Plex Sans Arabic, sans-serif" font-size="11.5" font-weight="700" fill="#1e3a8a">2. مشغّل الكلاستر (DevOps / Ops)</text>
+          <text x="428" y="52" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#0f172a">Gateway (:80/:443, TLS)</text>
+          <text x="428" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.8" fill="#1e3a8a">allowedRoutes policy</text>
+
+          <!-- Arrow L2 -> L3 -->
+          <line x1="551" y1="45" x2="588" y2="45" stroke="#047857" stroke-width="2" marker-end="url(#arr-em)"/>
+
+          <!-- Layer 3: App Developer -->
+          <rect x="594" y="12" width="226" height="66" rx="9" fill="#ecfdf5" stroke="#047857" stroke-width="2"/>
+          <text x="707" y="33" text-anchor="middle" font-family="IBM Plex Sans Arabic, sans-serif" font-size="11.5" font-weight="700" fill="#047857">3. مطوّر التطبيق (App Dev)</text>
+          <text x="707" y="52" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700" fill="#0f172a">HTTPRoute / GRPCRoute</text>
+          <text x="707" y="69" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.8" fill="#047857">Host, Path, Weights, Filters</text>
+
+          <!-- Security Bridge: ReferenceGrant -->
+          <rect x="594" y="96" width="226" height="46" rx="8" fill="#fffbeb" stroke="#b45309" stroke-width="1.8" stroke-dasharray="4,3"/>
+          <text x="707" y="116" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="700" fill="#b45309">ReferenceGrant</text>
+          <text x="707" y="133" text-anchor="middle" font-family="IBM Plex Sans Arabic, sans-serif" font-size="10.5" fill="#92400e">تفويض صريح للربط عبر Namespaces</text>
+
+          <line x1="707" y1="78" x2="707" y2="94" stroke="#b45309" stroke-width="1.8" marker-end="url(#arr-am)"/>
+
+          <!-- Watch Arrows down to Control Plane -->
+          <line x1="428" y1="78" x2="428" y2="162" stroke="#047857" stroke-width="2.2" marker-end="url(#arr-em)"/>
+          <text x="488" y="128" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="#047857">Watches CRDs</text>
+
+          <!-- Execution Engine: NGINX Gateway Fabric -->
+          <rect x="20" y="168" width="800" height="94" rx="11" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+          <text x="420" y="192" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12.5" font-weight="700" fill="#7dd3fc">NGINX Gateway Fabric (Control Plane + Data Plane)</text>
+
+          <rect x="44" y="204" width="330" height="44" rx="7" fill="#1e293b" stroke="#334155"/>
+          <text x="209" y="224" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#fde047">NGF Controller (Go)</text>
+          <text x="209" y="240" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#cbd5e1">Validates CRDs -> Renders nginx.conf</text>
+
+          <line x1="374" y1="226" x2="452" y2="226" stroke="#86efac" stroke-width="2" marker-end="url(#arr-em)"/>
+
+          <rect x="458" y="204" width="338" height="44" rx="7" fill="#1e293b" stroke="#047857" stroke-width="1.6"/>
+          <text x="627" y="224" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="700" fill="#86efac">NGINX Data Plane (Master &amp; Workers)</text>
+          <text x="627" y="240" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#cbd5e1">Live Traffic -> Backend Pods (HTTP/gRPC)</text>
+        </svg>
+      </div>
+
+      <h3>مقارنة مباشرة: <code>Ingress</code> التقليدي مقابل <code>Gateway API (NGINX Gateway Fabric)</code></h3>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:20%;">وجه المقارنة</th>
+              <th style="width:38%;"><code>Ingress</code> التقليدي</th>
+              <th style="width:42%;"><code>Gateway API</code> (NGINX Gateway Fabric)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>الصلاحيات والأدوار</strong></td>
+              <td>كائن واحد يخلط بين إعدادات الكلاستر وتوجيه التطبيق.</td>
+              <td>فصل كامل: <code>GatewayClass</code> (بنية)، <code>Gateway</code> (Ops)، <code>HTTPRoute</code> (مطور).</td>
+            </tr>
+            <tr>
+              <td><strong>توزيع Canary</strong></td>
+              <td>يعتمد على Annotations خاصة بكل مزود (مثل <code>canary-weight</code>).</td>
+              <td>أصيل ومعياري عبر <code>weight</code> داخل <code>backendRefs</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>إعادة كتابة المسار</strong></td>
+              <td>يتطلب <code>rewrite-target</code> و Regex معقدة.</td>
+              <td>أصيل عبر فلتر <code>URLRewrite</code> (مثل <code>ReplacePrefixMatch</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>دعم البروتوكولات</strong></td>
+              <td>HTTP/HTTPS فقط (و gRPC عبر Annotations).</td>
+              <td>دعم أصيل لـ <code>HTTPRoute</code>، <code>GRPCRoute</code>، <code>TLSRoute</code>، <code>TCPRoute</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>الربط بين Namespaces</strong></td>
+              <td>مقيّد أو غير آمن في الكلاسترات متعددة الفرق.</td>
+              <td>آمن وصريح عبر <code>allowedRoutes</code> و <code>ReferenceGrant</code>.</td>
+            </tr>
+            <tr>
+              <td><strong>الاعتماد على Annotations</strong></td>
+              <td>مرتفع جداً وغير قابل للنقل بين Controllers.</td>
+              <td>معدوم تقريباً؛ معظم الميزات مدمجة في الـ Spec الرسمي.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="callout amber">
+        <span class="callout-title">💡 تنبيه إنتاجي ومقابلات عمل — لا تخلط بين الأسماء الثلاثة!</span>
+        <ul style="margin:0.35rem 0 0; padding-right:1.25rem;">
+          <li><strong><code>ingress-nginx</code>:</strong> مشروع مجتمع Kubernetes (SIG Network) لتطبيق <code>Ingress</code> القديم.</li>
+          <li><strong><code>NGINX Ingress Controller</code>:</strong> تطبيق شركة F5 الرسمي لكائن <code>Ingress</code> و CRDs الخاصة بها (<code>VirtualServer</code>).</li>
+          <li><strong><code>NGINX Gateway Fabric (NGF)</code>:</strong> تطبيق شركة F5 الرسمي والمفتوح المصدر لمعيار <strong>Kubernetes Gateway API</strong> الحديث — وهو موضوع درسنا اليوم.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         4. SECTION 3: SIMULATOR A (GATEWAY API YAML TO NGINX TRANSLATOR)
+         ===================================================================== -->
+    <section id="l10-sec-sim-a">
+      <h2>3. المحاكي أ — مترجم Gateway API YAML إلى NGINX Data Plane</h2>
+      <p>
+        اختر أي سيناريو من السيناريوهات الخمسة لمشاهدة كائنات <strong>Gateway API</strong> حسب الدور، وكيف يترجمها <strong>NGINX Gateway Fabric</strong> إلى <code>nginx.conf</code> وحالة <code>kubectl describe</code>:
+      </p>
+
+      <div class="card">
+        <div class="scen-tabs" id="l10-sima-tabs">
+          <button type="button" class="scen-btn active" onclick="L0010.loadSimA(0, this)">1. التوجيه الأساسي</button>
+          <button type="button" class="scen-btn" onclick="L0010.loadSimA(1, this)">2. توزيع Canary (90/10)</button>
+          <button type="button" class="scen-btn" onclick="L0010.loadSimA(2, this)">3. التوجيه بالـ Header</button>
+          <button type="button" class="scen-btn" onclick="L0010.loadSimA(3, this)">4. فخ ReferenceGrant</button>
+          <button type="button" class="scen-btn" onclick="L0010.loadSimA(4, this)">5. توجيه gRPC الأصيل</button>
+        </div>
+
+        <!-- Interactive ReferenceGrant Toggle (Shown only for Scenario 4) -->
+        <div class="refgrant-bar" id="l10-refgrant-bar">
+          <div>
+            <strong>🛡️ اختبار أمان Cross-Namespace:</strong>
+            <span id="l10-refgrant-state-lbl" style="font-weight:700; color:var(--accent-emerald);">ReferenceGrant مفعّل في billing-ns</span>
+          </div>
+          <button type="button" class="btn btn-navy" id="l10-btn-toggle-rg" onclick="L0010.toggleRefGrantSimA()">تبديل حالة ReferenceGrant (مفعّل / غير مفعّل)</button>
+        </div>
+
+        <div class="role-badges" id="l10-sima-roles"></div>
+
+        <div class="dual-panels">
+          <div class="code-wrapper" style="margin:0;">
+            <div class="code-header">
+              <span>Panel 1: Kubernetes Gateway API YAML</span>
+              <button type="button" class="copy-btn" onclick="L0010.copyCode('sima-yaml', this)">نسخ</button>
+            </div>
+            <pre id="l10-sima-yaml" dir="ltr" style="text-align: left;"></pre>
+          </div>
+
+          <div class="code-wrapper" style="margin:0;">
+            <div class="code-header">
+              <span>Panel 2: NGINX Data Plane Config &amp; kubectl describe Status</span>
+            </div>
+            <pre id="l10-sima-nginx" dir="ltr" style="text-align: left;"></pre>
+          </div>
+        </div>
+
+        <div class="callout" id="l10-sima-explain" style="margin:1rem 0 0;"></div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         5. SECTION 4: SIMULATOR B (REQUEST & CANARY LAB)
+         ===================================================================== -->
+    <section id="l10-sec-sim-b">
+      <h2>4. المحاكي ب — مختبر تتبع الطلبات والـ Canary في Gateway API</h2>
+      <p>
+        جرّب تغيير الدومين والمسار وترويسة الـ Canary وسياسات الكلاستر (<code>allowedRoutes</code> و <code>ReferenceGrant</code>)، ثم تتبّع مسار الطلب عبر المراحل الخمس أو شغّل دفعة من 20 طلباً:
+      </p>
+
+      <div class="card">
+        <div class="lab-sim-grid">
+          <!-- Controls -->
+          <div class="sim-box">
+            <div class="field-grp">
+              <label for="l10-sb-host">اسم النطاق (Hostname)</label>
+              <select id="l10-sb-host">
+                <option value="shop.example.com">shop.example.com</option>
+                <option value="api.example.com">api.example.com</option>
+                <option value="unknown.example.com">unknown.example.com</option>
+              </select>
+            </div>
+
+            <div class="field-grp">
+              <label for="l10-sb-path">مسار الطلب (Path)</label>
+              <select id="l10-sb-path">
+                <option value="/orders">/orders (Standard / Canary 80/20)</option>
+                <option value="/orders/v2">/orders/v2 (Prefix Match)</option>
+                <option value="/legacy/info">/legacy/info (URLRewrite -> /v2/info)</option>
+                <option value="/shared-billing">/shared-billing (Cross-NS: billing-ns)</option>
+              </select>
+            </div>
+
+            <label class="check-row">
+              <input type="checkbox" id="l10-sb-header">
+              <span>إرسال ترويسة <code>X-Canary-User: beta</code></span>
+            </label>
+
+            <label class="check-row">
+              <input type="checkbox" id="l10-sb-allowed" checked>
+              <span><code>allowedRoutes</code> يسمح بـ Namespace المطور (<code>team-shop</code>)</span>
+            </label>
+
+            <label class="check-row" style="margin-bottom:0.85rem;">
+              <input type="checkbox" id="l10-sb-rg" checked>
+              <span><code>ReferenceGrant</code> موجود في <code>billing-ns</code></span>
+            </label>
+
+            <div style="display:flex; flex-direction:column; gap:0.5rem;">
+              <button type="button" class="btn btn-emerald" onclick="L0010.traceGatewayRequest()">🔍 تتبع طلب واحد (Trace Request)</button>
+              <button type="button" class="btn btn-navy" onclick="L0010.runCanary20()">⚡ تشغيل 20 طلب Canary (80% v1 / 20% v2)</button>
+            </div>
+          </div>
+
+          <!-- Pipeline & Canary Output -->
+          <div>
+            <div class="pipeline-list" id="l10-sb-pipeline">
+              <div class="pipe-step" id="l10-ps-1"><span>1. Gateway Listener (HTTPS :443)</span><span class="pipe-badge" id="l10-pb-1">Ready</span></div>
+              <div class="pipe-step" id="l10-ps-2"><span>2. allowedRoutes Policy Check</span><span class="pipe-badge" id="l10-pb-2">Ready</span></div>
+              <div class="pipe-step" id="l10-ps-3"><span>3. HTTPRoute Rule Match (Host + Path + Header)</span><span class="pipe-badge" id="l10-pb-3">Ready</span></div>
+              <div class="pipe-step" id="l10-ps-4"><span>4. ReferenceGrant Security Check</span><span class="pipe-badge" id="l10-pb-4">Ready</span></div>
+              <div class="pipe-step" id="l10-ps-5"><span>5. Upstream Pod Response</span><span class="pipe-badge" id="l10-pb-5">Ready</span></div>
+            </div>
+
+            <div class="callout" id="l10-sb-verdict" style="margin:0;">اضغط على <strong>تتبع طلب واحد</strong> لمشاهدة النتيجة الفورية.</div>
+
+            <!-- Canary 20-Request Simulation Area -->
+            <div class="canary-wrap" id="l10-sb-canary-wrap" style="display:none;">
+              <strong style="font-size:0.9rem; color:var(--accent-navy);">نتيجة محاكاة 20 طلب Canary (80% <code>shop-v1</code> / 20% <code>shop-v2</code>):</strong>
+              <div class="bar-row" style="margin-top:0.55rem;">
+                <div class="bar-head"><span>shop-v1 (weight: 80)</span><strong id="l10-can-v1-lbl">16 / 20 (80%)</strong></div>
+                <div class="bar-track"><div class="bar-fill" id="l10-can-v1-bar" style="width:80%; background:var(--accent-emerald);"></div></div>
+              </div>
+              <div class="bar-row">
+                <div class="bar-head"><span>shop-v2 (weight: 20)</span><strong id="l10-can-v2-lbl">4 / 20 (20%)</strong></div>
+                <div class="bar-track"><div class="bar-fill" id="l10-can-v2-bar" style="width:20%; background:var(--accent-amber);"></div></div>
+              </div>
+              <div class="chips-grid" id="l10-can-chips"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         6. SECTION 5: HANDS-ON LAB (10 MINUTES — KIND/MINIKUBE vs VPS/k3s)
+         ===================================================================== -->
+    <section id="l10-sec-lab">
+      <h2>5. المعمل العملي السريع (10 دقائق — خطوة بخطوة)</h2>
+      <div class="card">
+        <div class="tab-bar">
+          <button type="button" class="tab-btn active" id="l10-tab-local" onclick="L0010.switchLab('local')">💻 بيئة محلية (Kind / Minikube)</button>
+          <button type="button" class="tab-btn" id="l10-tab-k3s" onclick="L0010.switchLab('k3s')">🖥️ بيئة VPS / k3s</button>
+        </div>
+
+        <!-- TAB 1: Kind / Minikube -->
+        <div id="l10-panel-local">
+          <p style="font-size:0.93rem;"><strong>الخطوة 1:</strong> تثبيت معايير Gateway API (Standard CRDs v1.2.1) قبل تثبيت الـ Controller:</p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>bash (Install Gateway API Standard CRDs)</span><button type="button" class="copy-btn" onclick="L0010.copyCode('loc-s1', this)">نسخ</button></div>
+            <pre id="l10-loc-s1" dir="ltr" style="text-align: left;"><code><span class="c-slt"># الخيار 1: عبر مستودع NGINX Gateway Fabric الرسمي</span>
+kubectl kustomize "https://github.com/nginx/nginx-gateway-fabric/config/crd/gateway-api/standard?ref=v1.6.2" | kubectl apply -f -
+
+<span class="c-slt"># الخيار 2: مباشرة من مستودع Kubernetes Gateway API الرسمي</span>
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml</code></pre>
+          </div>
+
+          <p style="font-size:0.93rem;"><strong>الخطوة 2:</strong> تثبيت <strong>NGINX Gateway Fabric</strong> باستخدام Helm عبر OCI Registry:</p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>bash (Install NGINX Gateway Fabric via Helm)</span><button type="button" class="copy-btn" onclick="L0010.copyCode('loc-s2', this)">نسخ</button></div>
+            <pre id="l10-loc-s2" dir="ltr" style="text-align: left;"><code>helm install ngf oci://ghcr.io/nginx/charts/nginx-gateway-fabric \
+  --create-namespace -n nginx-gateway</code></pre>
+          </div>
+
+          <p style="font-size:0.93rem;"><strong>الخطوة 3:</strong> نشر كائن <code>Gateway</code> و <code>HTTPRoute</code> لتطبيق <code>coffee</code>:</p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>gateway-and-route.yaml</span><button type="button" class="copy-btn" onclick="L0010.copyCode('loc-s3', this)">نسخ</button></div>
+            <pre id="l10-loc-s3" dir="ltr" style="text-align: left;"><code>kubectl apply -f - &lt;&lt;'EOF'
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: prod-gateway
+spec:
+  gatewayClassName: nginx
+  listeners:
+    - name: http
+      port: 80
+      protocol: HTTP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: coffee-route
+spec:
+  parentRefs:
+    - name: prod-gateway
+  hostnames: ["cafe.example.com"]
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /coffee
+      backendRefs:
+        - name: coffee-svc
+          port: 80
+EOF</code></pre>
+          </div>
+
+          <p style="font-size:0.93rem;"><strong>الخطوة 4:</strong> التحقق والتشخيص الفوري:</p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>bash (Verify &amp; Test)</span><button type="button" class="copy-btn" onclick="L0010.copyCode('loc-s4', this)">نسخ</button></div>
+            <pre id="l10-loc-s4" dir="ltr" style="text-align: left;"><code>kubectl get gatewayclass,gateway,httproute -A
+kubectl describe httproute coffee-route
+curl -i -H "Host: cafe.example.com" http://&lt;GW_IP&gt;/coffee</code></pre>
+          </div>
+        </div>
+
+        <!-- TAB 2: VPS / k3s -->
+        <div id="l10-panel-k3s" style="display:none;">
+          <div class="callout amber" style="margin-top:0;">
+            <span class="callout-title">⚠️ تنبيه k3s الحرج في بيئة VPS</span>
+            يأتي <strong>k3s</strong> مدمجاً معه <strong>Traefik</strong> الذي يحجز المنفذين <code>80</code> و <code>443</code> افتراضياً! لتجنب تعارض المنافذ عند نشر NGINX Gateway Fabric، ثبّت k3s مع تعطيل Traefik عبر <code>--disable=traefik</code>.
+          </div>
+
+          <p style="font-size:0.93rem;"><strong>الخطوة 1:</strong> تثبيت k3s بدون Traefik، ثم تثبيت معايير Gateway API (CRDs v1.2.1):</p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>bash (k3s without Traefik + Gateway API CRDs)</span><button type="button" class="copy-btn" onclick="L0010.copyCode('k3s-s1', this)">نسخ</button></div>
+            <pre id="l10-k3s-s1" dir="ltr" style="text-align: left;"><code>curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable=traefik" sh -
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+
+kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.2.1/standard-install.yaml</code></pre>
+          </div>
+
+          <p style="font-size:0.93rem;"><strong>الخطوة 2:</strong> تثبيت NGINX Gateway Fabric عبر Helm:</p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>bash (Helm Install on k3s)</span><button type="button" class="copy-btn" onclick="L0010.copyCode('k3s-s2', this)">نسخ</button></div>
+            <pre id="l10-k3s-s2" dir="ltr" style="text-align: left;"><code>helm install ngf oci://ghcr.io/nginx/charts/nginx-gateway-fabric \
+  --create-namespace -n nginx-gateway</code></pre>
+          </div>
+
+          <p style="font-size:0.93rem;"><strong>الخطوة 3:</strong> التحقق من الحصول على <code>EXTERNAL-IP</code> (عبر ServiceLB المدمج في k3s) وفحص الحالة:</p>
+          <div class="code-wrapper">
+            <div class="code-header"><span>bash (Verify Gateway &amp; Test Traffic)</span><button type="button" class="copy-btn" onclick="L0010.copyCode('k3s-s3', this)">نسخ</button></div>
+            <pre id="l10-k3s-s3" dir="ltr" style="text-align: left;"><code>kubectl get svc -n nginx-gateway
+kubectl get gatewayclass,gateway,httproute -A
+curl -i -H "Host: cafe.example.com" http://&lt;VPS_PUBLIC_IP&gt;/coffee</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         7. SECTION 6: QUICK REFERENCE CHEAT SHEET (PRINTABLE)
+         ===================================================================== -->
+    <section id="l10-sec-cheatsheet">
+      <h2>6. الورقة المرجعية السريعة (خريطة التحويل من Ingress إلى Gateway API)</h2>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:28%;">الميزة / الوظيفة</th>
+              <th style="width:34%;">في <code>Ingress</code> التقليدي</th>
+              <th style="width:38%;">في <code>Gateway API</code> (المعيار الحديث)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><strong>تحديد المحرك</strong></td><td><code>IngressClass</code> / <code>ingressClassName</code></td><td><code>GatewayClass</code> / <code>gatewayClassName</code></td></tr>
+            <tr><td><strong>شهادات TLS</strong></td><td><code>spec.tls[].secretName</code></td><td><code>Gateway</code> Listener <code>tls.certificateRefs</code></td></tr>
+            <tr><td><strong>توزيع Canary</strong></td><td><code>canary-weight</code> Annotation</td><td><code>backendRefs[].weight</code> (أصيل)</td></tr>
+            <tr><td><strong>إعادة كتابة المسار</strong></td><td><code>rewrite-target</code> Annotation</td><td>فلتر <code>URLRewrite</code> (<code>ReplacePrefixMatch</code>)</td></tr>
+            <tr><td><strong>تحويل HTTP → HTTPS</strong></td><td><code>ssl-redirect</code> Annotation</td><td>فلتر <code>RequestRedirect</code> (<code>scheme: https</code>)</td></tr>
+            <tr><td><strong>التوجيه بالـ Header</strong></td><td><code>canary-by-header</code> / Snippets</td><td><code>rules[].matches[].headers</code></td></tr>
+            <tr><td><strong>الربط بين Namespaces</strong></td><td>غير معياري / مقيّد</td><td><code>ReferenceGrant</code> + <code>allowedRoutes</code></td></tr>
+            <tr><td><strong>توجيه gRPC</strong></td><td><code>backend-protocol: GRPC</code></td><td>كائن <code>GRPCRoute</code> المستقل</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>تشخيص حالات <code>status.conditions</code> في <code>kubectl describe</code>:</h3>
+      <div class="cond-grid">
+        <div class="cond-card">
+          <div class="cond-name">Accepted: False</div>
+          يعني أن الكائن رُفض قبل التوجيه؛ أشهر سبب هو <code>NotAllowedByListeners</code> (الـ Gateway لا يسمح بـ Namespace المطور في <code>allowedRoutes</code>) أو عدم تطابق الـ Hostname.
+        </div>
+        <div class="cond-card">
+          <div class="cond-name">Programmed: False</div>
+          يعني أن الـ Controller قَبِل الكائن لكنه فشل في تطبيقه على محرك NGINX (مثل تعارض منفذ أو خطأ في تحميل شهادة TLS).
+        </div>
+        <div class="cond-card">
+          <div class="cond-name">ResolvedRefs: False</div>
+          يعني أن الـ Backend Service غير موجود، أو المنفذ خاطئ، أو السبب الأشهر: <code>RefNotPermitted</code> (غياب <code>ReferenceGrant</code> في الـ Namespace الهدف).
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         8. SECTION 7: FINAL RETRIEVAL & DIAGNOSTIC QUIZ (6 QUESTIONS)
+         ===================================================================== -->
+    <section id="l10-sec-quiz">
+      <h2>7. اختبار الاسترجاع والتشخيص النهائي (6 أسئلة إنتاجية وإنترفيو)</h2>
+      <div class="score-bar">
+        <strong id="l10-quiz-score" style="color:var(--accent-navy);">النتيجة: 0 / 6</strong>
+        <button type="button" class="btn" onclick="L0010.resetQuiz()">🔄 إعادة الاختبار</button>
+      </div>
+
+      <div id="l10-quiz-root"></div>
+
+      <div class="mastery-banner" id="l10-mastery-banner">
+        <strong id="l10-mastery-title" style="display:block; font-size:1.06rem; color:var(--accent-emerald); margin-bottom:0.35rem;"></strong>
+        <p id="l10-mastery-desc" style="margin:0; font-size:0.94rem;"></p>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         9. SECTION 8: TRUSTED SOURCES, COMMUNITY & TEACHER REMINDER
+         ===================================================================== -->
+    <section id="l10-sec-sources">
+      <h2>8. المصادر الموثوقة، المجتمع، وخطوتك القادمة</h2>
+      <ul>
+        <li><a href="https://gateway-api.sigs.k8s.io/" target="_blank" rel="noopener noreferrer">Kubernetes Gateway API Official Documentation</a></li>
+        <li><a href="https://docs.nginx.com/nginx-gateway-fabric/" target="_blank" rel="noopener noreferrer">NGINX Gateway Fabric Official Documentation</a></li>
+        <li><a href="https://gateway-api.sigs.k8s.io/guides/getting-started/migrating-from-ingress/" target="_blank" rel="noopener noreferrer">Gateway API Guide — Migrating from Ingress</a></li>
+      </ul>
+
+      <div class="callout">
+        <span class="callout-title">🌐 مجتمع الممارسة (Community)</span>
+        للمتابعة المستمرة ومناقشة حالات الإنتاج الحقيقية، انضم لقناة <code>#sig-network-gateway-api</code> على <strong>Kubernetes Slack</strong>، ومنتدى <a href="https://community.nginx.org/" target="_blank" rel="noopener noreferrer">NGINX Community</a>.
+      </div>
+
+      <aside class="teacher-callout">
+        <strong style="display:block; color:var(--accent-emerald); margin-bottom:0.35rem; font-size:1.05rem;">🎓 مبروك إتمام السلسلة (الدروس 0001 – 0010)!</strong>
+        <p style="margin-bottom:0;">
+          شاركني نتيجتك في الاختبار (من 6)، أو أي خطأ حقيقي واجهك أثناء التطبيق في المعمل — وإذا أردت الخطوة التالية، أخبرني هل تفضل <strong>مشروعاً تطبيقياً شاملاً (Capstone Project)</strong> يجمع VPS + Docker + Kubernetes، أم <strong>مقابلة عمل تجريبية (Mock SysAdmin / DevOps NGINX Interview)</strong>؟
+        </p>
+      </aside>
+    </section>
+  
+    </div>
+  </article>
+
+  <script>
+
+  /* ==================== Global Page Chrome (Progress & Drawers) ==================== */
+  window.addEventListener('scroll', () => {
+    const h = document.documentElement;
+    const max = h.scrollHeight - h.clientHeight;
+    const pct = max > 0 ? (h.scrollTop / max) * 100 : 0;
+    const bar = document.getElementById('read-progress');
+    if (bar) bar.style.width = pct + '%';
+  });
+
+  function toggleDrawer(id) {
+    const target = document.getElementById(id);
+    if (!target) return;
+    const isOpen = target.classList.contains('open');
+    document.querySelectorAll('.drawer-panel').forEach(el => el.classList.remove('open'));
+    if (!isOpen) target.classList.add('open');
+  }
+
+/* ==================== lesson-0008 (L0008) ==================== */
+(function(rawDoc) {
+  const root = rawDoc.getElementById('lesson-0008');
+  if (!root) return;
+  const pfx = 'l08-';
+  const document = {
+    get body() { return rawDoc.body; },
+    get documentElement() { return rawDoc.documentElement; },
+    createElement: (tag) => rawDoc.createElement(tag),
+    execCommand: (cmd) => rawDoc.execCommand(cmd),
+    getElementById: (id) => {
+      if (!id) return null;
+      return root.querySelector('[id="' + pfx + id + '"]')
+          || root.querySelector('[id="' + id + '"]')
+          || rawDoc.getElementById(pfx + id)
+          || rawDoc.getElementById(id);
+    },
+    querySelector: (sel) => {
+      const scopedSel = sel.replace(/#([a-zA-Z0-9_-]+)/g, '#' + pfx + '$1');
+      return root.querySelector(scopedSel) || root.querySelector(sel);
+    },
+    querySelectorAll: (sel) => {
+      const scopedSel = sel.replace(/#([a-zA-Z0-9_-]+)/g, '#' + pfx + '$1');
+      const res = root.querySelectorAll(scopedSel);
+      return res.length ? res : root.querySelectorAll(sel);
+    }
+  };
+
+
+    /* =========================================================================
+       1. Reading Progress Bar
+       ========================================================================= */
+    // Global reading progress handled at page level
+
+    /* =========================================================================
+       2. Copy to Clipboard (iframe-safe)
+       ========================================================================= */
+    function copyCode(id, btn) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const ta = document.createElement('textarea');
+      ta.value = el.innerText;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        const old = btn.innerText;
+        btn.innerText = 'تم النسخ ✓';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.innerText = old;
+          btn.classList.remove('copied');
+        }, 1500);
+      } catch (e) {
+        btn.innerText = 'تعذر النسخ';
+      }
+      document.body.removeChild(ta);
+    }
+
+    /* =========================================================================
+       3. Section 0: Warm-Up Retrieval
+       ========================================================================= */
+    function checkWarmup(qNum, idx, btn) {
+      const wrap = document.getElementById('warm-' + qNum);
+      const fb = document.getElementById('warm-fb-' + qNum);
+      const correctIdx = 0;
+      wrap.querySelectorAll('.quiz-opt').forEach((b, i) => {
+        b.disabled = true;
+        if (i === correctIdx) b.classList.add('is-correct');
+        if (i === idx && idx !== correctIdx) b.classList.add('is-wrong');
+      });
+      const ok = idx === correctIdx;
+      fb.className = 'feedback show ' + (ok ? 'ok' : 'err');
+      if (qNum === 1) {
+        fb.innerHTML = (ok ? '<strong>ممتاز!</strong> ' : '<strong>تذكّر:</strong> ') +
+          'الـ Backend ردّ خلال 15ms فقط؛ بقية الـ 4.2 ثانية كانت في بطء شبكة العميل أو رفع البيانات.';
+      } else {
+        fb.innerHTML = (ok ? '<strong>دقيق جداً!</strong> ' : '<strong>تذكّر:</strong> ') +
+          'بدون <code>set_real_ip_from</code> يرى Nginx عنوان Cloudflare كعنوان واحد للجميع، فيحظر كل الزوار برمز <code>429</code>.';
+      }
+    }
+
+    /* =========================================================================
+       4. Simulator A: Live YAML-to-Nginx Compiler & Debugger (6 Scenarios)
+       ========================================================================= */
+    const simAScenarios = [
+      {
+        verdictClass: 'v-ok',
+        verdict: 'GET https://api.example.com/api/v1/users  -->  HTTP/2 200 OK',
+        yaml: `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: api-prod
+  annotations:
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+    nginx.ingress.kubernetes.io/proxy-body-size: "20m"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [api.example.com]
+      secretName: api-tls-secret
+  rules:
+    - host: api.example.com
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: api-svc
+                port: { number: 80 }`,
+        nginx: `# Auto-generated inside Controller Pod
+server {
+    server_name api.example.com;
+    listen 443 ssl http2;
+    ssl_certificate /etc/ingress-controller/ssl/default-api-tls-secret.pem;
+
+    location /api {
+        client_max_body_size 20m;
+        set $proxy_upstream_name "default-api-svc-80";
+        proxy_pass http://upstream_balancer; # -> 10.244.1.14:8080
+    }
+}
+# EndpointSlice: 2 Ready Pods (10.244.1.14, 10.244.2.29)`,
+        diag: '<strong>✅ إعداد إنتاجي سليم:</strong> تم ربط الشهادة عبر <code>cert-manager</code>، وضبط حد الرفع إلى <code>20m</code>، وتوجيه الطلب مباشرة إلى Pod IPs عبر <code>upstream_balancer</code>.'
+      },
+      {
+        verdictClass: 'v-err',
+        verdict: 'GET http://app.example.com/  -->  HTTP/1.1 404 Not Found (default backend)',
+        yaml: `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: broken-no-class
+spec:
+  # MISSING: ingressClassName: nginx  <-- BUG!
+  rules:
+    - host: app.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web-svc
+                port: { number: 80 }`,
+        nginx: `$ kubectl get ingress broken-no-class
+NAME              CLASS    HOSTS             ADDRESS   PORTS
+broken-no-class   <none>   app.example.com             80
+
+# Controller Log:
+# "ignoring ingress broken-no-class: ingress class is not set"
+# Result: No server_name app.example.com generated in nginx.conf!`,
+        diag: '<strong>🔴 فخ غياب <code>ingressClassName</code>:</strong> بقيت خانة <code>ADDRESS</code> فارغة وتجاهل الـ Controller الكائن تماماً.<br><strong>الإصلاح في سطر واحد:</strong> أضف <code>ingressClassName: nginx</code> تحت <code>spec:</code>.'
+      },
+      {
+        verdictClass: 'v-warn',
+        verdict: 'GET https://shop.example.com/app/users  -->  HTTP/2 404 Not Found (from Backend)',
+        yaml: `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app-rewrite-trap
+  # MISSING:
+  # nginx.ingress.kubernetes.io/use-regex: "true"
+  # nginx.ingress.kubernetes.io/rewrite-target: /$2
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: shop.example.com
+      http:
+        paths:
+          - path: /app
+            pathType: Prefix
+            backend:
+              service: { name: users-svc, port: { number: 80 } }`,
+        nginx: `location /app {
+    # Without rewrite-target, Nginx forwards /app/users as-is!
+    proxy_pass http://upstream_balancer;
+}
+# Backend Pod (users-svc) only has route GET /users -> returns 404!
+
+# With Fix (path: /app(/|$)(.*) + rewrite-target: /$2):
+# rewrite "(?i)/app(/|$)(.*)" /$2 break; -> Backend gets /users (200 OK)`,
+        diag: '<strong>🟠 فخ <code>rewrite-target</code>:</strong> وصل الطلب للـ Backend بالمسار <code>/app/users</code> بينما التطبيق يتوقع <code>/users</code>.<br><strong>الإصلاح:</strong> أضف <code>use-regex: "true"</code> و <code>rewrite-target: /$2</code> واجعل المسار <code>/app(/|$)(.*)</code> مع <code>pathType: ImplementationSpecific</code>.'
+      },
+      {
+        verdictClass: 'v-err',
+        verdict: 'POST https://app.example.com/upload (5MB)  -->  HTTP/2 413 Request Entity Too Large',
+        yaml: `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: upload-limit-trap
+  # Default proxy-body-size in ingress-nginx is 1m!
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: app.example.com
+      http:
+        paths:
+          - path: /upload
+            pathType: Prefix
+            backend:
+              service: { name: media-svc, port: { number: 80 } }`,
+        nginx: `location /upload {
+    client_max_body_size 1m;   # <-- Default value!
+    proxy_pass http://upstream_balancer;
+}
+# Controller error.log:
+# [error] client intended to send too large body: 5242880 bytes`,
+        diag: '<strong>🔴 فخ الرفع <code>413</code>:</strong> القيمة الافتراضية لـ <code>client_max_body_size</code> في <code>ingress-nginx</code> هي <code>1m</code> فقط.<br><strong>الإصلاح في سطر واحد:</strong> أضف <code>nginx.ingress.kubernetes.io/proxy-body-size: "10m"</code> في الـ <code>annotations</code>.'
+      },
+      {
+        verdictClass: 'v-err',
+        verdict: 'GET https://api.example.com/orders  -->  HTTP/2 503 Service Temporarily Unavailable',
+        yaml: `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: wrong-port-trap
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: api.example.com
+      http:
+        paths:
+          - path: /orders
+            pathType: Prefix
+            backend:
+              service:
+                name: orders-svc
+                port: { number: 8080 } # <-- Service port is 80, not 8080!`,
+        nginx: `$ kubectl describe ingress wrong-port-trap
+Rules:
+  Host             Path     Backends
+  api.example.com  /orders  orders-svc:8080 (<error: endpoints "orders-svc" not found / port mismatch>)
+
+# Controller log:
+# [warn] Service "default/orders-svc" does not have any active Endpoint.`,
+        diag: '<strong>🔴 فخ المنفذ / الـ Endpoints (<code>503</code>):</strong> كتب المهندس منفذ الحاوية <code>targetPort (8080)</code> بدلاً من منفذ الـ Service <code>port (80)</code>، أو أن الـ Selector لا يطابق أي Pod.<br><strong>الإصلاح:</strong> طابق <code>service.port.number</code> مع <code>spec.ports[].port</code> في الـ Service وتأكد من <code>kubectl get endpointslices</code>.'
+      },
+      {
+        verdictClass: 'v-ok',
+        verdict: 'Canary Active: 80% -> app-v1 | 20% -> app-v2 (or 100% if X-Canary: always)',
+        yaml: `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app-canary
+  annotations:
+    nginx.ingress.kubernetes.io/canary: "true"
+    nginx.ingress.kubernetes.io/canary-weight: "20"
+    nginx.ingress.kubernetes.io/canary-by-header: "X-Canary"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: app.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: app-v2-svc, port: { number: 80 } }`,
+        nginx: `# Lua balancer inside Controller merges Primary + Canary:
+# Alternative Backends for app.example.com:
+#   Primary: default-app-v1-svc-80 (Weight: 80%)
+#   Canary:  default-app-v2-svc-80 (Weight: 20%)
+#   Header Override: X-Canary: always -> 100% Canary
+#   Header Override: X-Canary: never  -> 100% Primary`,
+        diag: '<strong>✅ تسليم تدريجي آمن (Canary):</strong> ينشئ المهندس كائن <code>Ingress</code> ثانياً بنفس الـ <code>host</code> مع <code>canary: "true"</code>. يمكن لفريق QA اختبار النسخة الجديدة عبر <code>X-Canary: always</code> قبل رفع الوزن.'
+      }
+    ];
+
+    function loadSimA(idx, btn) {
+      if (btn) {
+        document.querySelectorAll('#sima-presets .scen-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      }
+      const s = simAScenarios[idx];
+      const v = document.getElementById('sima-verdict');
+      v.className = 'verdict-bar ' + s.verdictClass;
+      v.innerText = s.verdict;
+      document.getElementById('sima-yaml').innerText = s.yaml;
+      document.getElementById('sima-nginx').innerText = s.nginx;
+      document.getElementById('sima-diag').innerHTML = s.diag;
+    }
+
+    /* =========================================================================
+       5. Simulator B: Path Matcher & Canary Traffic Runner
+       ========================================================================= */
+    function setTestPath(p) {
+      document.getElementById('pm-uri').value = p;
+      updatePathSim();
+    }
+
+    function updatePathSim() {
+      let uri = (document.getElementById('pm-uri').value || '/').trim();
+      if (!uri.startsWith('/')) uri = '/' + uri;
+      const pType = document.getElementById('pm-type').value;
+      const rw = document.getElementById('pm-rewrite').value;
+      const box = document.getElementById('pm-result');
+
+      // Check against /api (or /app if user clicked /app/profile)
+      const ruleBase = uri.startsWith('/app') ? '/app' : '/api';
+      let matched = false;
+      if (pType === 'Exact') {
+        matched = (uri === ruleBase);
+      } else {
+        matched = (uri === ruleBase || uri.startsWith(ruleBase + '/'));
+      }
+
+      if (!matched) {
+        box.className = 'callout crimson';
+        box.innerHTML = `<span class="callout-title">❌ لا يطابق القاعدة (${pType}: ${ruleBase})</span>المسار <code>${uri}</code> لم يطابق <code>${ruleBase}</code> (تذكّر: <code>Prefix</code> يقارن بالمقاطع، لذا <code>/apiv2</code> لا يطابق <code>/api</code>) ⬅️ <strong>404 Not Found</strong>.`;
+        return;
+      }
+
+      let backendUri = uri;
+      if (rw === 'on') {
+        const rest = uri.slice(ruleBase.length);
+        backendUri = rest.startsWith('/') ? rest : '/' + rest;
+      }
+      box.className = 'callout';
+      box.innerHTML = `<span class="callout-title">✅ تطابق ناجح (${pType}: ${ruleBase})</span>المسار الواصل إلى الـ Backend Pod هو: <code>${backendUri}</code>`;
+    }
+
+    function runCanaryBurst() {
+      const weight = parseInt(document.getElementById('can-weight').value, 10);
+      const hasHeader = document.getElementById('can-header').checked;
+      let v2 = 0;
+      const total = 20;
+
+      if (hasHeader) {
+        v2 = total;
+      } else {
+        for (let i = 0; i < total; i++) {
+          if (Math.random() * 100 < weight) v2++;
+        }
+      }
+      const v1 = total - v2;
+      const p1 = Math.round((v1 / total) * 100);
+      const p2 = 100 - p1;
+
+      document.getElementById('can-v1-txt').innerText = `${v1} / ${total} (${p1}%)`;
+      document.getElementById('can-v2-txt').innerText = `${v2} / ${total} (${p2}%)`;
+      document.getElementById('can-v1-bar').style.width = p1 + '%';
+      document.getElementById('can-v2-bar').style.width = p2 + '%';
+    }
+
+    /* =========================================================================
+       6. Section 6: Hands-On Lab Tabs
+       ========================================================================= */
+    function switchLab(tab) {
+      document.getElementById('tab-local').classList.toggle('active', tab === 'local');
+      document.getElementById('tab-k3s').classList.toggle('active', tab === 'k3s');
+      document.getElementById('panel-local').style.display = tab === 'local' ? 'block' : 'none';
+      document.getElementById('panel-k3s').style.display = tab === 'k3s' ? 'block' : 'none';
+    }
+
+    /* =========================================================================
+       7. Section 8: Final Quiz (6 Questions — STRICT 5 WORDS PER OPTION)
+       ========================================================================= */
+    const quizData = [
+      {
+        q: '1. لماذا يوجّه Nginx Ingress Controller الطلبات مباشرة إلى Pod IPs عبر EndpointSlice بدلاً من ClusterIP؟',
+        options: [
+          'تجاوز البروكسي لتحسين التوزيع الديناميكي',
+          'تشفير حركة المرور بين العقد',
+          'حذف عناوين الخدمات من الكلاستر',
+          'منع إنشاء حاويات جديدة تلقائياً'
+        ],
+        correct: 0,
+        explain: 'تجاوز <code>kube-proxy</code> يمنح Nginx موازنة أحمال ذكية على الطبقة السابعة (EWMA)، وجلسات ثابتة، وتحديثاً فورياً للـ Endpoints عبر Lua بدون Reload.'
+      },
+      {
+        q: '2. عند رفع ملف 4MB عبر Nginx Ingress ظهر خطأ 413 Request Entity Too Large. ما الحل الصحيح؟',
+        options: [
+          'رفع حد الحجم عبر التعليق',
+          'تغيير نوع المسار إلى دقيق',
+          'إضافة شهادة تشفير جديدة للموقع',
+          'إعادة تشغيل عقدة الكلاستر بالكامل'
+        ],
+        correct: 0,
+        explain: 'القيمة الافتراضية لـ <code>proxy-body-size</code> هي <code>1m</code>؛ نرفعها عبر التعليق <code>nginx.ingress.kubernetes.io/proxy-body-size: "10m"</code>.'
+      },
+      {
+        q: '3. إذا كان لديك قاعدة Ingress بـ path: /api و pathType: Prefix، هل يطابق الطلب /apiv2/users؟',
+        options: [
+          'لا يطابق لأن المقارنة بالمقاطع',
+          'يطابق دائماً لأن البداية متشابهة',
+          'يطابق فقط عند تفعيل التشفير',
+          'لا يطابق إلا مع التوجيه'
+        ],
+        correct: 0,
+        explain: 'في Kubernetes، نوع <code>Prefix</code> يقارن بالمقاطع المفصولة بـ <code>/</code>؛ لذا <code>/api</code> يطابق <code>/api/users</code> لكنه لا يطابق <code>/apiv2/users</code>.'
+      },
+      {
+        q: '4. أنشأت كائن Ingress لكن خانة ADDRESS بقيت فارغة في kubectl get ingress وتجاهله الـ Controller. ما السبب؟',
+        options: [
+          'غياب تحديد اسم فئة التوجيه',
+          'انتهاء صلاحية شهادة التشفير الرقمية',
+          'تجاوز الحد الأقصى لحجم الرفع',
+          'تفعيل ضغط الملفات الثابتة تلقائياً'
+        ],
+        correct: 0,
+        explain: 'بدون تحديد <code>spec.ingressClassName: nginx</code> (أو وجود IngressClass افتراضي)، يتجاهل الـ Controller كائن الـ Ingress تماماً.'
+      },
+      {
+        q: '5. في إعداد Canary Deployment، لديك canary-weight: "10" و canary-by-header: "X-Canary". أيهما له الأولوية؟',
+        options: [
+          'ترويسة الطلب تتقدم على الوزن',
+          'الوزن النسبي يتقدم على الترويسة',
+          'ملف الارتباط يتقدم على الترويسة',
+          'توجيه عشوائي يتجاهل كل القواعد'
+        ],
+        correct: 0,
+        explain: 'ترتيب الأولوية الصارم هو: <code>canary-by-header</code> ثم <code>canary-by-cookie</code> ثم <code>canary-weight</code>.'
+      },
+      {
+        q: '6. لماذا تعطّل فرق الأمان تعليقات configuration-snippet و server-snippet في الكلاسترات متعددة المستأجرين؟',
+        options: [
+          'حقن أوامر خبيثة وتصعيد الصلاحيات',
+          'بطء تحميل الصور والملفات الثابتة',
+          'توقف خدمة تجديد الشهادات تلقائياً',
+          'حذف سجلات الوصول من الحاوية'
+        ],
+        correct: 0,
+        explain: 'تسمح الـ Snippets بحقن توجيهات Nginx عشوائية قد تُستغل لتصعيد الصلاحيات أو قراءة أسرار TLS لـ Namespaces أخرى.'
+      }
+    ];
+
+    let quizAnswers = {};
+
+    function renderQuiz() {
+      const root = document.getElementById('quiz-root');
+      root.innerHTML = '';
+      quizData.forEach((item, qIdx) => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        const opts = item.options.map((txt, oIdx) =>
+          `<button type="button" class="quiz-opt" id="l08-q-${qIdx}-o-${oIdx}" onclick="L0008.answerQuiz(${qIdx}, ${oIdx})">${txt}</button>`
+        ).join('');
+        card.innerHTML = `
+          <div style="font-weight:600;">${item.q}</div>
+          <div class="quiz-options">${opts}</div>
+          <div class="feedback" id="l08-qfb-${qIdx}"></div>
+        `;
+        root.appendChild(card);
+      });
+      updateQuizScore();
+    }
+
+    function answerQuiz(qIdx, oIdx) {
+      if (quizAnswers[qIdx] !== undefined) return;
+      quizAnswers[qIdx] = oIdx;
+      const item = quizData[qIdx];
+      const ok = oIdx === item.correct;
+      item.options.forEach((_, i) => {
+        const b = document.getElementById(`q-${qIdx}-o-${i}`);
+        b.disabled = true;
+        if (i === item.correct) b.classList.add('is-correct');
+        if (i === oIdx && !ok) b.classList.add('is-wrong');
+      });
+      const fb = document.getElementById(`qfb-${qIdx}`);
+      fb.className = 'feedback show ' + (ok ? 'ok' : 'err');
+      fb.innerHTML = (ok ? '<strong>إجابة صحيحة!</strong> ' : '<strong>إجابة غير دقيقة.</strong> ') + item.explain;
+      updateQuizScore();
+    }
+
+    function updateQuizScore() {
+      let s = 0;
+      quizData.forEach((item, i) => { if (quizAnswers[i] === item.correct) s++; });
+      document.getElementById('quiz-score').innerText = `النتيجة: ${s} / ${quizData.length}`;
+    }
+
+    function resetQuiz() {
+      quizAnswers = {};
+      renderQuiz();
+    }
+
+    /* =========================================================================
+       Init
+       ========================================================================= */
+    window.addEventListener('DOMContentLoaded', () => {
+      loadSimA(0);
+      updatePathSim();
+      renderQuiz();
+    });
+  
+
+  window.L0008 = { copyCode, checkWarmup, loadSimA, setTestPath, updatePathSim, runCanaryBurst, switchLab, renderQuiz, answerQuiz, updateQuizScore, resetQuiz };
+})(document);
+
+/* ==================== lesson-0010 (L0010) ==================== */
+(function(rawDoc) {
+  const root = rawDoc.getElementById('lesson-0010');
+  if (!root) return;
+  const pfx = 'l10-';
+  const document = {
+    get body() { return rawDoc.body; },
+    get documentElement() { return rawDoc.documentElement; },
+    createElement: (tag) => rawDoc.createElement(tag),
+    execCommand: (cmd) => rawDoc.execCommand(cmd),
+    getElementById: (id) => {
+      if (!id) return null;
+      return root.querySelector('[id="' + pfx + id + '"]')
+          || root.querySelector('[id="' + id + '"]')
+          || rawDoc.getElementById(pfx + id)
+          || rawDoc.getElementById(id);
+    },
+    querySelector: (sel) => {
+      const scopedSel = sel.replace(/#([a-zA-Z0-9_-]+)/g, '#' + pfx + '$1');
+      return root.querySelector(scopedSel) || root.querySelector(sel);
+    },
+    querySelectorAll: (sel) => {
+      const scopedSel = sel.replace(/#([a-zA-Z0-9_-]+)/g, '#' + pfx + '$1');
+      const res = root.querySelectorAll(scopedSel);
+      return res.length ? res : root.querySelectorAll(sel);
+    }
+  };
+
+
+    /* =========================================================================
+       1. Reading Progress Bar
+       ========================================================================= */
+    // Global reading progress handled at page level
+
+    /* =========================================================================
+       2. Copy to Clipboard (iframe-safe)
+       ========================================================================= */
+    function copyCode(id, btn) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const ta = document.createElement('textarea');
+      ta.value = el.innerText;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        const old = btn.innerText;
+        btn.innerText = 'تم النسخ ✓';
+        btn.classList.add('copied');
+        setTimeout(() => {
+          btn.innerText = old;
+          btn.classList.remove('copied');
+        }, 1500);
+      } catch (e) {
+        btn.innerText = 'تعذر النسخ';
+      }
+      document.body.removeChild(ta);
+    }
+
+    /* =========================================================================
+       3. Section 1: Spaced Retrieval Warm-Up
+       ========================================================================= */
+    function checkWarmup(qNum, idx, btn) {
+      const wrap = document.getElementById('warm-' + qNum);
+      const fb = document.getElementById('warm-fb-' + qNum);
+      const correctIdx = 0;
+      wrap.querySelectorAll('.quiz-opt').forEach((b, i) => {
+        b.disabled = true;
+        if (i === correctIdx) b.classList.add('is-correct');
+        if (i === idx && idx !== correctIdx) b.classList.add('is-wrong');
+      });
+      const ok = idx === correctIdx;
+      fb.className = 'feedback show ' + (ok ? 'ok' : 'err');
+      if (qNum === 1) {
+        fb.innerHTML = (ok ? '<strong>ممتاز!</strong> ' : '<strong>تذكّر:</strong> ') +
+          'القيمة الافتراضية لـ <code>proxy_read_timeout</code> هي 60 ثانية، فيقطع NGINX اتصال WebSocket الخامل تلقائياً ما لم ترفعها أو تفعّل Pings.';
+      } else {
+        fb.innerHTML = (ok ? '<strong>دقيق جداً!</strong> ' : '<strong>تذكّر:</strong> ') +
+          'لأن HTTP/2 يرسل كل طلبات gRPC عبر اتصال TCP واحد، يثبّت موازن الطبقة الرابعة الترافيك على Pod واحد؛ والحل هو موازنة الطبقة السابعة (L7).';
+      }
+    }
+
+    /* =========================================================================
+       4. Section 3: Simulator A — Gateway API YAML to NGINX Data Plane
+       ========================================================================= */
+    let currentSimA = 0;
+    let refGrantEnabled = true;
+
+    const simAData = [
+      {
+        roles: [{ cls: 'role-op', txt: 'Cluster Operator: Gateway' }, { cls: 'role-dev', txt: 'App Developer: HTTPRoute' }],
+        yaml: `# [Cluster Operator] Gateway
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: prod-gw
+spec:
+  gatewayClassName: nginx
+  listeners:
+    - name: https
+      port: 443
+      protocol: HTTPS
+      tls:
+        certificateRefs: [{ name: shop-tls }]
+---
+# [App Developer] HTTPRoute
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop-route
+spec:
+  parentRefs: [{ name: prod-gw }]
+  hostnames: ["shop.example.com"]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /orders }
+      backendRefs:
+        - name: orders-svc
+          port: 80`,
+        nginx: `# Generated NGINX Data Plane Config
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name shop.example.com;
+    ssl_certificate /etc/nginx/secrets/default_shop-tls.pem;
+
+    location /orders {
+        proxy_pass http://default_orders-svc_80;
+    }
+}
+
+# kubectl describe httproute shop-route
+Status:
+  Conditions:
+    Accepted:     True
+    ResolvedRefs: True`,
+        explain: '<strong>فصل نظيف للصلاحيات:</strong> يتولى مهندس الـ DevOps إدارة المنفذ <code>443</code> وشهادة TLS داخل <code>Gateway</code>، بينما يكتب المطوّر مسار تطبيقه فقط في <code>HTTPRoute</code>.'
+      },
+      {
+        roles: [{ cls: 'role-dev', txt: 'App Developer: HTTPRoute (Native Canary)' }],
+        yaml: `apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop-canary
+spec:
+  parentRefs: [{ name: prod-gw }]
+  hostnames: ["shop.example.com"]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /orders }
+      backendRefs:
+        - name: orders-v1
+          port: 80
+          weight: 90
+        - name: orders-v2
+          port: 80
+          weight: 10`,
+        nginx: `# Generated NGINX split_clients (Zero Annotations!)
+split_clients $request_id $orders_split {
+    90.0%  default_orders-v1_80;
+    10.0%  default_orders-v2_80;
+}
+
+location /orders {
+    proxy_pass http://$orders_split;
+}
+
+# kubectl describe httproute shop-canary
+Status: Accepted=True, ResolvedRefs=True`,
+        explain: '<strong>توزيع Canary أصيل ومعياري:</strong> بدون أي Annotations خاصة بـ NGINX، يترجم الـ Controller أوزان <code>backendRefs</code> تلقائياً إلى <code>split_clients</code> داخل <code>nginx.conf</code>.'
+      },
+      {
+        roles: [{ cls: 'role-dev', txt: 'App Developer: HTTPRoute (Header Match)' }],
+        yaml: `apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: beta-header-route
+spec:
+  parentRefs: [{ name: prod-gw }]
+  hostnames: ["shop.example.com"]
+  rules:
+    - matches:
+        - headers:
+            - name: X-Canary-User
+              value: beta
+      backendRefs:
+        - name: orders-v2
+          port: 80
+    - backendRefs:
+        - name: orders-v1
+          port: 80`,
+        nginx: `# Generated NGINX Header Matching Logic
+# Evaluates $http_x_canary_user == "beta"
+# If matched  -> proxy_pass http://default_orders-v2_80;
+# Else        -> proxy_pass http://default_orders-v1_80;
+
+# Test Command:
+# curl -H "X-Canary-User: beta" https://shop.example.com/orders
+# -> Routed 100% to orders-v2`,
+        explain: '<strong>توجيه دقيق حسب الترويسة:</strong> يسمح لفريق QA أو مستخدمي Beta بالوصول للنسخة الجديدة عبر ترويسة <code>X-Canary-User: beta</code> بشكل قياسي وموحّد.'
+      },
+      {
+        roles: [{ cls: 'role-dev', txt: 'App Dev (team-shop): HTTPRoute' }, { cls: 'role-sec', txt: 'Security (billing-ns): ReferenceGrant' }],
+        dynamic: true
+      },
+      {
+        roles: [{ cls: 'role-dev', txt: 'App Developer: GRPCRoute (Native L7 gRPC)' }],
+        yaml: `apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: payment-grpc
+spec:
+  parentRefs: [{ name: prod-gw }]
+  hostnames: ["grpc.example.com"]
+  rules:
+    - matches:
+        - method:
+            service: payments.v1.PaymentService
+            method: Charge
+      backendRefs:
+        - name: payment-svc
+          port: 50051`,
+        nginx: `# Generated NGINX L7 gRPC Config
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name grpc.example.com;
+
+    location = /payments.v1.PaymentService/Charge {
+        grpc_pass grpc://default_payment-svc_50051;
+    }
+}
+
+# Native L7 HTTP/2 Load Balancing across all Payment Pods!`,
+        explain: '<strong>توجيه gRPC أصيل:</strong> يفهم <code>GRPCRoute</code> اسم الخدمة والدالة (<code>service</code> و <code>method</code>) ويولّد <code>grpc_pass</code> مع <code>http2 on;</code> لموازنة أحمال L7 حقيقية.'
+      }
+    ];
+
+    function toggleRefGrantSimA() {
+      refGrantEnabled = !refGrantEnabled;
+      loadSimA(3);
+    }
+
+    function loadSimA(idx, btn) {
+      currentSimA = idx;
+      if (btn) {
+        document.querySelectorAll('#sima-tabs .scen-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+      }
+      const rgBar = document.getElementById('refgrant-bar');
+      rgBar.classList.toggle('show', idx === 3);
+
+      const item = simAData[idx];
+      document.getElementById('sima-roles').innerHTML = item.roles
+        .map(r => `<span class="role-tag ${r.cls}">${r.txt}</span>`).join('');
+
+      if (idx === 3) {
+        const lbl = document.getElementById('refgrant-state-lbl');
+        if (refGrantEnabled) {
+          lbl.innerText = 'ReferenceGrant مفعّل في billing-ns ✓';
+          lbl.style.color = 'var(--accent-emerald)';
+          document.getElementById('sima-yaml').innerText =
+`# [team-shop] HTTPRoute referencing billing-ns
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: billing-link
+  namespace: team-shop
+spec:
+  parentRefs: [{ name: prod-gw, namespace: infra }]
+  rules:
+    - backendRefs:
+        - name: billing-svc
+          namespace: billing-ns
+          port: 80
+---
+# [billing-ns] Explicit Security Authorization
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-shop-to-billing
+  namespace: billing-ns
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: team-shop
+  to:
+    - group: ""
+      kind: Service
+      name: billing-svc`;
+          document.getElementById('sima-nginx').innerText =
+`# Generated NGINX Upstream (Authorized!)
+location /shared-billing {
+    proxy_pass http://billing-ns_billing-svc_80;
+}
+
+# kubectl describe httproute billing-link -n team-shop
+Status:
+  Conditions:
+    Accepted:     True
+    ResolvedRefs: True  (Reason: ResolvedRefs)`;
+          document.getElementById('sima-explain').className = 'callout';
+          document.getElementById('sima-explain').innerHTML = '<strong>✅ ربط آمن ومصرّح به:</strong> وجود <code>ReferenceGrant</code> داخل الـ Namespace الهدف (<code>billing-ns</code>) سمح لـ NGINX Gateway Fabric بتوجيه الطلبات بنجاح.';
+        } else {
+          lbl.innerText = 'ReferenceGrant غير موجود (مرفوض أمنياً ❌)';
+          lbl.style.color = 'var(--danger)';
+          document.getElementById('sima-yaml').innerText =
+`# [team-shop] HTTPRoute referencing billing-ns
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: billing-link
+  namespace: team-shop
+spec:
+  parentRefs: [{ name: prod-gw, namespace: infra }]
+  rules:
+    - backendRefs:
+        - name: billing-svc
+          namespace: billing-ns
+          port: 80
+
+# MISSING ReferenceGrant in billing-ns!`;
+          document.getElementById('sima-nginx').innerText =
+`# Generated NGINX Fallback (Security Block!)
+location /shared-billing {
+    return 500;  # Cross-namespace ref denied!
+}
+
+# kubectl describe httproute billing-link -n team-shop
+Status:
+  Conditions:
+    Accepted:     True
+    ResolvedRefs: False
+    Reason:       RefNotPermitted
+    Message:      "Reference to Service billing-ns/billing-svc is not permitted"`;
+          document.getElementById('sima-explain').className = 'callout danger';
+          document.getElementById('sima-explain').innerHTML = '<strong>🔴 فخ الإنتاج (HTTP 500 + RefNotPermitted):</strong> لمنع أي فريق من سرقة خدمات فريق آخر، يرفض Gateway API الربط عبر Namespaces ما لم ينشئ مالك الـ Namespace الهدف كائن <code>ReferenceGrant</code>.';
+        }
+      } else {
+        document.getElementById('sima-yaml').innerText = item.yaml;
+        document.getElementById('sima-nginx').innerText = item.nginx;
+        document.getElementById('sima-explain').className = 'callout';
+        document.getElementById('sima-explain').innerHTML = item.explain;
+      }
+    }
+
+    /* =========================================================================
+       5. Section 4: Simulator B — Request & Canary Lab
+       ========================================================================= */
+    function setPipeStep(num, state, badgeText) {
+      const el = document.getElementById('ps-' + num);
+      const b  = document.getElementById('pb-' + num);
+      el.className = 'pipe-step ' + (state === 'pass' ? 'st-pass' : (state === 'fail' ? 'st-fail' : 'st-skip'));
+      b.innerText = badgeText;
+    }
+
+    function traceGatewayRequest() {
+      const host    = document.getElementById('sb-host').value;
+      const path    = document.getElementById('sb-path').value;
+      const isBeta  = document.getElementById('sb-header').checked;
+      const allowed = document.getElementById('sb-allowed').checked;
+      const hasRG   = document.getElementById('sb-rg').checked;
+      const verdict = document.getElementById('sb-verdict');
+
+      // Stage 1: Gateway Listener
+      setPipeStep(1, 'pass', 'Matched HTTPS :443');
+
+      // Stage 2: allowedRoutes Policy Check
+      if (!allowed) {
+        setPipeStep(2, 'fail', 'NotAllowedByListeners');
+        setPipeStep(3, 'skip', 'Blocked');
+        setPipeStep(4, 'skip', 'Blocked');
+        setPipeStep(5, 'fail', '404 Not Found');
+        verdict.className = 'callout danger';
+        verdict.innerHTML = '<strong>❌ 404 Not Found — Condition: <code>Accepted: False (NotAllowedByListeners)</code></strong><br>رفض الـ Gateway ربط <code>HTTPRoute</code> القادم من <code>team-shop</code> لأن سياسة <code>allowedRoutes.namespaces.from</code> لا تسمح به.';
+        return;
+      }
+      setPipeStep(2, 'pass', 'Allowed (team-shop)');
+
+      // Stage 3: HTTPRoute Host + Path + Header Match
+      if (host === 'unknown.example.com') {
+        setPipeStep(3, 'fail', 'No Host Match');
+        setPipeStep(4, 'skip', 'Skipped');
+        setPipeStep(5, 'fail', '404 Not Found');
+        verdict.className = 'callout danger';
+        verdict.innerHTML = '<strong>❌ 404 Not Found:</strong> النطاق <code>unknown.example.com</code> غير مسجل في <code>spec.hostnames</code> لأي <code>HTTPRoute</code>.';
+        return;
+      }
+
+      let matchInfo = path;
+      if (path === '/legacy/info') matchInfo = 'URLRewrite -> /v2/info';
+      else if (isBeta && (path === '/orders' || path === '/orders/v2')) matchInfo = 'Header X-Canary-User: beta';
+      setPipeStep(3, 'pass', matchInfo);
+
+      // Stage 4: ReferenceGrant Security Check (for /shared-billing)
+      if (path === '/shared-billing') {
+        if (!hasRG) {
+          setPipeStep(4, 'fail', 'RefNotPermitted');
+          setPipeStep(5, 'fail', '500 Internal Server Error');
+          verdict.className = 'callout danger';
+          verdict.innerHTML = '<strong>❌ 500 Internal Server Error — Condition: <code>ResolvedRefs: False (RefNotPermitted)</code></strong><br>الخدمة تقع في <code>billing-ns</code> ولا يوجد كائن <code>ReferenceGrant</code> يصرّح لـ <code>team-shop</code> بالوصول إليها.';
+          return;
+        }
+        setPipeStep(4, 'pass', 'Authorized (billing-ns)');
+        setPipeStep(5, 'pass', '200 OK -> billing-svc:80');
+        verdict.className = 'callout';
+        verdict.innerHTML = '<strong>✅ 200 OK:</strong> تم التحقق من <code>ReferenceGrant</code> في <code>billing-ns</code> وتوجيه الطلب بنجاح إلى <code>billing-svc:80</code>.';
+        return;
+      }
+
+      setPipeStep(4, 'pass', 'Same Namespace (OK)');
+      const targetSvc = (isBeta && (path === '/orders' || path === '/orders/v2')) ? 'shop-v2:80' : 'shop-v1:80';
+      setPipeStep(5, 'pass', '200 OK -> ' + targetSvc);
+      verdict.className = 'callout';
+      verdict.innerHTML = `<strong>✅ 200 OK:</strong> مرّ الطلب عبر <code>${host}${path}</code> ووصل إلى <code>${targetSvc}</code>` +
+        (path === '/legacy/info' ? ' بعد إعادة كتابة المسار تلقائياً عبر <code>URLRewrite</code> إلى <code>/v2/info</code>.' : '.');
+    }
+
+    function runCanary20() {
+      const wrap = document.getElementById('sb-canary-wrap');
+      wrap.style.display = 'block';
+      const isBeta = document.getElementById('sb-header').checked;
+      let v1 = 0, v2 = 0;
+      const chips = [];
+
+      for (let i = 1; i <= 20; i++) {
+        const goV2 = isBeta ? true : (Math.random() < 0.20);
+        if (goV2) {
+          v2++;
+          chips.push(`<span class="req-chip chip-v2">#${i} v2</span>`);
+        } else {
+          v1++;
+          chips.push(`<span class="req-chip chip-v1">#${i} v1</span>`);
+        }
+      }
+      const p1 = Math.round((v1 / 20) * 100);
+      const p2 = 100 - p1;
+      document.getElementById('can-v1-lbl').innerText = `${v1} / 20 (${p1}%)`;
+      document.getElementById('can-v2-lbl').innerText = `${v2} / 20 (${p2}%)`;
+      document.getElementById('can-v1-bar').style.width = p1 + '%';
+      document.getElementById('can-v2-bar').style.width = p2 + '%';
+      document.getElementById('can-chips').innerHTML = chips.join('');
+    }
+
+    /* =========================================================================
+       6. Section 5: Hands-On Lab Tabs
+       ========================================================================= */
+    function switchLab(tab) {
+      document.getElementById('tab-local').classList.toggle('active', tab === 'local');
+      document.getElementById('tab-k3s').classList.toggle('active', tab === 'k3s');
+      document.getElementById('panel-local').style.display = tab === 'local' ? 'block' : 'none';
+      document.getElementById('panel-k3s').style.display = tab === 'k3s' ? 'block' : 'none';
+    }
+
+    /* =========================================================================
+       7. Section 7: Final Retrieval & Diagnostic Quiz (6 Questions, Balanced)
+       ========================================================================= */
+    const quizData = [
+      {
+        q: '1. وفق نموذج فصل الأدوار في Gateway API، أي كائن يديره مشغّل الكلاستر (Cluster Operator) لربط المنافذ وشهادات TLS؟',
+        options: [
+          'كائن Gateway في البنية التحتية',
+          'كائن HTTPRoute داخل مساحة التطبيق',
+          'كائن GRPCRoute داخل مساحة التطبيق',
+          'كائن ReferenceGrant داخل مساحة الخدمة'
+        ],
+        correct: 0,
+        explain: 'يدير مشغّل الكلاستر (DevOps/Ops) كائن <code>Gateway</code> للتحكم في المنافذ المفتوحة (Listeners) وشهادات TLS وسياسة <code>allowedRoutes</code>.'
+      },
+      {
+        q: '2. عند ربط HTTPRoute في team-shop بخدمة في billing-ns، ظهرت الحالة ResolvedRefs: False بسبب RefNotPermitted. أين ننشئ ReferenceGrant؟',
+        options: [
+          'داخل مساحة الاسم الهدف billing-ns',
+          'داخل مساحة الاسم المصدر team-shop',
+          'داخل مساحة النظام الافتراضية kube-system',
+          'داخل مساحة تحكم الـ Controller nginx-gateway'
+        ],
+        correct: 0,
+        explain: 'لأسباب أمنية، يجب أن يُنشئ مالك المساحة الهدف (<code>billing-ns</code>) كائن <code>ReferenceGrant</code> ليصرّح صراحةً بالوصول لخدمته.'
+      },
+      {
+        q: '3. كيف تطبّق توزيع Canary بنسبة 80/20 في Gateway API بدون استخدام أي Annotations خاصة بمزود معين؟',
+        options: [
+          'تحديد حقل weight داخل backendRefs',
+          'إضافة تعليق canary-weight في العنوان',
+          'تكرار كائن Gateway في الكلاستر',
+          'تعديل ملف nginx.conf داخل الحاوية'
+        ],
+        correct: 0,
+        explain: 'يدعم Gateway API توزيع الأوزان بشكل أصيل ومعياري عبر حقل <code>weight</code> داخل قائمة <code>backendRefs</code> في <code>HTTPRoute</code>.'
+      },
+      {
+        q: '4. أنشأ مطوّر HTTPRoute في Namespace جديد لكن حالته بقيت Accepted: False بسبب NotAllowedByListeners. ما الإعداد المطلوب تعديله في Gateway؟',
+        options: [
+          'تحديث سياسة allowedRoutes.namespaces.from في المستمع',
+          'تغيير نوع الخدمة إلى NodePort في التطبيق',
+          'حذف شهادة التشفير الرقمية من المستمع',
+          'إعادة تثبيت معايير Gateway API بالكامل'
+        ],
+        correct: 0,
+        explain: 'افتراضياً يسمح الـ <code>Gateway</code> بالمسارات من نفس الـ Namespace فقط (<code>Same</code>)؛ لقبول مسارات من Namespaces أخرى نضبط <code>allowedRoutes.namespaces.from</code> (مثل <code>Selector</code> أو <code>All</code>).'
+      },
+      {
+        q: '5. ما الخطوة الإلزامية التي يجب تنفيذها في الكلاستر قبل تثبيت NGINX Gateway Fabric عبر Helm؟',
+        options: [
+          'تثبيت معايير Gateway API CRDs أولاً',
+          'تثبيت إضافة cert-manager للشهادات أولاً',
+          'إنشاء كائنات HTTPRoute لكل الخدمات أولاً',
+          'تفعيل خدمة التخزين المؤقت في الخادم'
+        ],
+        correct: 0,
+        explain: 'يعتمد NGINX Gateway Fabric على تعريفات <strong>Gateway API CRDs</strong> (مثل <code>GatewayClass</code> و <code>Gateway</code> و <code>HTTPRoute</code>)، لذا يجب تثبيتها في الكلاستر أولاً.'
+      },
+      {
+        q: '6. لماذا يُفضّل استخدام GRPCRoute بدلاً من HTTPRoute عند توجيه خدمات Microservices تعتمد على gRPC؟',
+        options: [
+          'يدعم مطابقة اسم الخدمة والدالة أصلياً',
+          'يعطل التشفير الرقمي لتسريع الاتصال الداخلي',
+          'يلغي الحاجة لوجود كائن Gateway بالكلاستر',
+          'يحول رسائل Protobuf إلى ملفات نصية'
+        ],
+        correct: 0,
+        explain: 'يوفر <code>GRPCRoute</code> مطابقة أصلية على مستوى <code>service</code> و <code>method</code> مع موازنة أحمال HTTP/2 على الطبقة السابعة.'
+      }
+    ];
+
+    let quizAnswers = {};
+
+    function renderQuiz() {
+      const root = document.getElementById('quiz-root');
+      root.innerHTML = '';
+      quizData.forEach((item, qIdx) => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        const opts = item.options.map((txt, oIdx) =>
+          `<button type="button" class="quiz-opt" id="l10-q-${qIdx}-o-${oIdx}" onclick="L0010.answerQuiz(${qIdx}, ${oIdx})">${txt}</button>`
+        ).join('');
+        card.innerHTML = `
+          <div style="font-weight:600;">${item.q}</div>
+          <div class="quiz-options">${opts}</div>
+          <div class="feedback" id="l10-qfb-${qIdx}"></div>
+        `;
+        root.appendChild(card);
+      });
+      document.getElementById('mastery-banner').classList.remove('show');
+      updateQuizScore();
+    }
+
+    function answerQuiz(qIdx, oIdx) {
+      if (quizAnswers[qIdx] !== undefined) return;
+      quizAnswers[qIdx] = oIdx;
+      const item = quizData[qIdx];
+      const ok = oIdx === item.correct;
+      item.options.forEach((_, i) => {
+        const b = document.getElementById(`q-${qIdx}-o-${i}`);
+        b.disabled = true;
+        if (i === item.correct) b.classList.add('is-correct');
+        if (i === oIdx && !ok) b.classList.add('is-wrong');
+      });
+      const fb = document.getElementById(`qfb-${qIdx}`);
+      fb.className = 'feedback show ' + (ok ? 'ok' : 'err');
+      fb.innerHTML = (ok ? '<strong>إجابة صحيحة!</strong> ' : '<strong>إجابة غير دقيقة.</strong> ') + item.explain;
+      updateQuizScore();
+    }
+
+    function updateQuizScore() {
+      let score = 0;
+      const answered = Object.keys(quizAnswers).length;
+      quizData.forEach((item, i) => { if (quizAnswers[i] === item.correct) score++; });
+      document.getElementById('quiz-score').innerText = `النتيجة: ${score} / ${quizData.length}`;
+
+      if (answered === quizData.length) {
+        const banner = document.getElementById('mastery-banner');
+        banner.classList.add('show');
+        const level = score === 6 ? 'إتقان كامل (Senior Production Ready) 🏆' : (score >= 4 ? 'مستوى قوي جداً 👍' : 'جيد — يُنصح بمراجعة المحاكي أ والورقة المرجعية');
+        document.getElementById('mastery-title').innerText = `اكتمل الاختبار — نتيجتك: ${score} / 6 (${level})`;
+        document.getElementById('mastery-desc').innerText = 'أصبحت الآن تمتلك الصورة الكاملة لـ NGINX من ملف nginx.conf على Linux VPS و Docker وحتى NGINX Gateway Fabric في Kubernetes.';
+      }
+    }
+
+    function resetQuiz() {
+      quizAnswers = {};
+      renderQuiz();
+    }
+
+    /* =========================================================================
+       Init on Load
+       ========================================================================= */
+    window.addEventListener('DOMContentLoaded', () => {
+      loadSimA(0);
+      traceGatewayRequest();
+      renderQuiz();
+    });
+  
+
+  window.L0010 = { copyCode, checkWarmup, toggleRefGrantSimA, loadSimA, setPipeStep, traceGatewayRequest, runCanary20, switchLab, renderQuiz, answerQuiz, updateQuizScore, resetQuiz };
+})(document);
+
+  </script>
+</body>
+</html>
