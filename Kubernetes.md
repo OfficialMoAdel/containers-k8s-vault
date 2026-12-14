@@ -2310,6 +2310,163 @@ spec:
 > - لهذا لا يعمل هذا التوجيه مع `curl IP:PORT` مباشرة بدون Host صحيح — ستصيبك القاعدة الافتراضية أو 404.
 > - `ADDRESS` فارغ في اللاب أمر طبيعي (لا يوجد Cloud LB) — الدخول عبر NodePort كما فعلنا.
 
+### 🔒 تفعيل HTTPS / TLS الموثوق عبر Ingress (مع `cert-manager` أو CA داخلي)
+
+```mermaid
+flowchart LR
+    B(["🌐 Browser"]) --> LB["⚖️ Cloud LoadBalancer<br/>(أو MetalLB محليًا)"]
+    LB --> IC["🚪 Ingress Controller<br/>(Traefik)"]
+    IC -->|"TLS Termination 🔒"| ING["📜 Ingress Rule<br/>+ TLS Secret"]
+    ING --> SVC["🔌 Service<br/>(ClusterIP)"]
+    SVC --> POD["🟦 Pods"]
+
+    classDef client fill:#1e293b,stroke:#94a3b8,stroke-width:1.5px,color:#f8fafc
+    classDef net fill:#172554,stroke:#60a5fa,stroke-width:1.5px,color:#dbeafe
+    classDef tls fill:#064e3b,stroke:#34d399,stroke-width:2px,color:#d1fae5
+    classDef app fill:#2e1065,stroke:#a855f7,stroke-width:1.5px,color:#f3e8ff
+
+    class B client
+    class LB,IC net
+    class ING tls
+    class SVC,POD app
+```
+
+> [!warning] تحديث مهم حول Ingress Controller
+> تم إيقاف دعم مشروع `ingress-nginx` المجتمعي في **مارس 2026**. للـ Clusters الجديدة يُفضَّل استخدام Controller مدعوم مثل **Traefik** — وتظل خطوات الـ Ingress و `cert-manager` متطابقة تمامًا باستثناء قيمة `ingressClassName`.
+
+#### 🛤️ مسارا الحصول على شهادة TLS موثوقة
+
+| المسار | متى تستخدمه؟ | الآلية |
+| --- | --- | --- |
+| **Path A: `cert-manager` + Let's Encrypt** | دومين عام متصل بالإنترنت | إصدار وتجديد تلقائي مجاني (قبل 30 يومًا من الانتهاء) موثوق في كل المتصفحات |
+| **Path B: Internal CA** | مواقع وشبكات داخلية خاصة | إنشاء CA خاص وتوقيع الشهادة، وتثبيت `ca.crt` على أجهزة العملاء (ويمكن ربطه بـ `cert-manager` للتجديد التلقائي) |
+
+> [!tip] لماذا نختبر على Let's Encrypt Staging قبل Production؟
+> بيئة Production تفرض قيود **Rate Limits** صارمة (~5 محاولات تحقق فاشلة/ساعة لكل دومين، و~5 شهادات مكررة/أسبوع). اختبر على `letsencrypt-staging` أولًا للتأكد من سلامة الـ DNS والمنفذ 80 والـ Ingress، ثم بدّل إلى `letsencrypt-prod` بسطر واحد.
+
+> [!example]- 📄 Path A: تثبيت Traefik + `cert-manager` + Let's Encrypt (كامل) — اضغط للفتح
+> ```bash
+> # 1) تثبيت Traefik كـ Ingress Controller (ينشئ LoadBalancer Service)
+> helm repo add traefik [https://traefik.github.io/charts](https://traefik.github.io/charts)
+> helm repo update
+> helm install traefik traefik/traefik -n traefik --create-namespace
+> kubectl get svc -n traefik traefik    # خذ EXTERNAL-IP ووجّه DNS إليه (A أو CNAME)
+>
+> # 2) تثبيت cert-manager
+> helm repo add jetstack [https://charts.jetstack.io](https://charts.jetstack.io)
+> helm repo update
+> helm install cert-manager jetstack/cert-manager \
+>   -n cert-manager --create-namespace \
+>   --set crds.enabled=true
+> kubectl get pods -n cert-manager      # تأكد أن الـ 3 Pods بحالة Running
+> ```
+> ```yaml
+> # issuers.yaml — Staging أولًا ثم Production
+> apiVersion: cert-manager.io/v1
+> kind: ClusterIssuer
+> metadata:
+>   name: letsencrypt-staging
+> spec:
+>   acme:
+>     server: [https://acme-staging-v02.api.letsencrypt.org/directory](https://acme-staging-v02.api.letsencrypt.org/directory)
+>     email: you@example.com
+>     privateKeySecretRef:
+>       name: letsencrypt-staging-key   # مفتاح حساب ACME (ليس مفتاح TLS للموقع)
+>     solvers:
+>       - http01:
+>           ingress:
+>             ingressClassName: traefik
+> ---
+> apiVersion: cert-manager.io/v1
+> kind: ClusterIssuer
+> metadata:
+>   name: letsencrypt-prod
+> spec:
+>   acme:
+>     server: [https://acme-v02.api.letsencrypt.org/directory](https://acme-v02.api.letsencrypt.org/directory)
+>     email: you@example.com
+>     privateKeySecretRef:
+>       name: letsencrypt-prod-key
+>     solvers:
+>       - http01:
+>           ingress:
+>             ingressClassName: traefik
+> ```
+> ```yaml
+> # ingress-tls.yaml
+> apiVersion: networking.k8s.io/v1
+> kind: Ingress
+> metadata:
+>   name: myapp-ingress
+>   annotations:
+>     cert-manager.io/cluster-issuer: letsencrypt-staging  # بدّلها لـ letsencrypt-prod بعد النجاح
+> spec:
+>   ingressClassName: traefik
+>   tls:
+>     - hosts:
+>         - app.example.com
+>       secretName: myapp-tls          # هنا يحفظ cert-manager الشهادة والمفتاح
+>   rules:
+>     - host: app.example.com
+>       http:
+>         paths:
+>           - path: /
+>             pathType: Prefix
+>             backend:
+>               service:
+>                 name: myapp-svc
+>                 port:
+>                   number: 80
+> ```
+> ```bash
+> kubectl apply -f issuers.yaml
+> kubectl apply -f ingress-tls.yaml
+> kubectl get certificate              # انتظر READY = True
+>
+> # بعد نجاح Staging، بدّل إلى Production واحذف الـ Secret القديم لإعادة الإصدار:
+> kubectl annotate ingress myapp-ingress cert-manager.io/cluster-issuer=letsencrypt-prod --overwrite
+> kubectl delete secret myapp-tls
+> kubectl get certificate -w
+> curl -v [https://app.example.com](https://app.example.com)      # موثوقة بدون -k
+> ```
+
+> [!example]- 📄 Path B: شهادة داخلية (Internal CA) + ربطها مع `cert-manager` — اضغط للفتح
+> ```bash
+> # 1) إنشاء Secret من شهادة موقّعة بـ CA داخلي (يدويًا)
+> kubectl create secret tls myapp-tls --cert=tls.crt --key=tls.key
+>
+> # 2) أو تحميل الـ CA داخل cert-manager لتجديد تلقائي للشهادات الداخلية:
+> kubectl create secret tls my-ca -n cert-manager --cert=ca.crt --key=ca.key
+> ```
+> ```yaml
+> # internal-ca-issuer.yaml
+> apiVersion: cert-manager.io/v1
+> kind: ClusterIssuer
+> metadata:
+>   name: internal-ca
+> spec:
+>   ca:
+>     secretName: my-ca     # يجب أن يكون الـ Secret داخل namespace cert-manager
+> ```
+> **تثبيت `ca.crt` على أجهزة العملاء لتصبح موثوقة (لا تشارك `ca.key` أبدًا):**
+>
+> | النظام | الأمر |
+> | --- | --- |
+> | **Ubuntu / Debian** | `sudo cp ca.crt /usr/local/share/ca-certificates/my-ca.crt && sudo update-ca-certificates` |
+> | **RHEL / Fedora** | `sudo cp ca.crt /etc/pki/ca-trust/source/anchors/ && sudo update-ca-trust` |
+> | **Windows (Admin)** | `certutil -addstore -f "Root" ca.crt` |
+> | **macOS** | `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.crt` |
+>
+> **اختبار التجديد الفوري:** عبر `cmctl renew myapp-tls` أو حذف الـ Secret (`kubectl delete secret myapp-tls`) ليُعيد `cert-manager` إنشاءه تلقائيًا.
+
+> [!example]- 🛠️ تشخيص أعطال شهادات TLS و `cert-manager` — اضغط للفتح
+> | العرض | خطوة التشخيص / الحل |
+> | --- | --- |
+> | الشهادة عالقة على `READY=False` | `kubectl get challenges,orders -A` ثم `kubectl describe challenge <name>` |
+> | فشل تحدّي `HTTP-01` | تأكد أن الـ DNS يشير لـ IP الـ LoadBalancer وأن المنفذ `80` مفتوح من الإنترنت |
+> | الحاجة لشهادة Wildcard (`*.example.com`) | استخدم `DNS-01` solver (مثل Cloudflare أو Route53) بدلًا من `HTTP-01` |
+> | ظهور شهادة خاطئة | تأكد من تطابق `secretName` و `tls.hosts` مع `rules.host` |
+
 ---
 
 ## 14. Storage
@@ -3670,6 +3827,7 @@ kubectl port-forward -n kubernetes-dashboard svc/kubernetes-dashboard 9090:443
 > - [DevOps Interview Questions — rohitg00](https://github.com/rohitg00/devops-interview-questions)
 > - [مقابلات DevOps Community](https://interview.devopscommunity.in/topic/core-devops-concepts)
 > - [أسئلة RHCSA EX200 (شهادة مساندة)](https://github.com/Abdulhamid97Mousa/RHCSA-EX200/tree/main/EX200-Exam-Questions)
+> - [Kubernetes: Trusted TLS Certificate with LoadBalancer & Ingress — Omar Ahmed](https://dev.to/omar_ahmed/kubernetes-trusted-tls-certificate-with-a-loadbalancer-service-and-ingress-535e)
 
 > [!example]- 🧪 لابات ومحاكيات امتحان — اضغط للفتح
 > - [Play with Kubernetes](https://labs.play-with-k8s.com/) — Cluster مؤقت في المتصفح
@@ -3697,6 +3855,8 @@ kubectl port-forward -n kubernetes-dashboard svc/kubernetes-dashboard 9090:443
 > - [Perforator — Yandex](https://github.com/yandex/perforator) — Continuous Profiling
 > - [K8sGPT](https://github.com/johnbedeir/K8sGPT) — تشخيص المشاكل بالذكاء الاصطناعي
 > - [Kagent](https://github.com/kagent-dev/kagent) و[نسخة johnbedeir](https://github.com/johnbedeir/Kagent) — وكلاء AI للـ Cluster
+> - https://github.com/getseabird/seabird  Native Kubernetes desktop IDE
+> - https://github.com/vortilis/vorpilot
 
 > [!example]- 🧰 توليد YAML وبرمجة وشبكة — اضغط للفتح
 > - [Kube Composer — الموقع](https://kube-composer.com/) و[الريبو](https://github.com/same7ammar/kube-composer) — مولد YAML مرئي
@@ -3715,6 +3875,11 @@ kubectl port-forward -n kubernetes-dashboard svc/kubernetes-dashboard 9090:443
 > - [Envoy](https://github.com/envoyproxy/envoy) — البروكسي الذي تبنى عليه meshes كثيرة
 > - [Karpenter](https://github.com/kubernetes-sigs/karpenter) — تجهيز Nodes تلقائيًا حسب الطلب
 > - Ingress Controllers بديلة: [Contour](https://projectcontour.io/docs/1.33/) — [Traefik](https://doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-ingress-nginx/) — [HAProxy](https://www.haproxy.org/)
+> - https://github.com/falcosecurity/falco
+> - https://github.com/cilium/cilium
+> - https://github.com/fluxcd/flux2
+> - https://github.com/rancher/rancher
+> - https://github.com/rancher/rke2
 
 > [!example]- 🚀 مشاريع تطبيقية للتعلم — اضغط للفتح
 > - [DevOpsLand — xavki (Kubernetes)](https://gitlab.com/xavki/devopsland/-/tree/master/kubernetes?ref_type=heads)
